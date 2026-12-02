@@ -32,6 +32,7 @@ const RULES = [
   [/^\/campaigns/, { GET: 'campaigns.view', _: 'campaigns.edit' }],
   [/^\/ai\/test$/, 'settings.manage'],
   [/^\/ai$/, 'campaigns.edit'],
+  [/^\/queue\/extra$/, 'campaigns.send'],
   [/^\/queue$/, 'campaigns.view'],
   [/^\/automations/, { GET: 'campaigns.view', _: 'campaigns.send' }],
 ];
