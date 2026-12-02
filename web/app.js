@@ -527,13 +527,26 @@ async function queuePage() {
       h('div', { class: 'stat' }, h('b', {}, d.dailyLimit ? `${fmt(d.sentToday)} / ${fmt(d.dailyLimit)}` : fmt(d.sentToday)), h('span', {}, 'נשלחו היום' + (d.dailyLimit ? ' מתוך התקרה היומית' : ''))),
       h('div', { class: 'stat' }, h('b', {}, `${d.sendPerSecond}`), h('span', {}, 'הודעות בשנייה')),
       h('div', { class: 'stat' }, h('b', {}, fmt(d.campaigns.reduce((n, c) => n + c.pending, 0))), h('span', {}, 'ממתינים בסך הכול'))),
-    d.dailyLimit && d.sentToday >= d.dailyLimit ? h('div', { class: 'notice' }, 'התקרה היומית מולאה. השליחה תמשיך מחר, או אחרי העלאת התקרה בהגדרות.') : null,
+    d.dailyLimit && d.sentToday >= d.dailyLimit ? h('div', { class: 'notice' }, 'התקרה היומית מולאה. השליחה תמשיך מחר, או היום אם מוסיפים מנת שליחה.') : null,
+    d.dailyBase && can('campaigns.send') ? h('div', { class: 'card' },
+      h('div', { class: 'row', style: 'align-items:center;gap:10px;flex-wrap:wrap' },
+        h('b', {}, 'מנות שליחה להיום'),
+        h('span', { class: 'muted' }, `תקרה קבועה ${fmt(d.dailyBase)}` + (d.dailyExtra ? ` + תוספת להיום ${fmt(d.dailyExtra)} = ${fmt(d.dailyLimit)}` : '')),
+        h('button', { class: 'primary small', onclick: safe(async () => {
+          const v = window.prompt('כמה הודעות להוסיף לשליחה של היום?', String(d.dailyBase));
+          if (v === null) return;
+          const n = Math.floor(Number(String(v).replace(/[,\s]/g, '')));
+          if (!(n >= 1)) { toast('צריך להקליד מספר חיובי', true); return; }
+          await api('POST', '/queue/extra', { count: n }); toast(`נוספו ${fmt(n)} הודעות לשליחה של היום`); route();
+        }) }, '+ הוספת מנת שליחה'),
+        d.dailyExtra ? h('button', { class: 'small', onclick: safe(async () => { await api('POST', '/queue/extra', { reset: true }); toast('התוספת בוטלה'); route(); }) }, 'ביטול התוספת') : null),
+      h('p', { class: 'muted small-note' }, 'התוספת תקפה להיום בלבד. מחר חוזרים לתקרה הקבועה שבהגדרות. השליחה ממשיכה רק למי שעוד לא קיבל.')) : null,
     d.campaigns.length ? h('div', { class: 'scroll' }, h('table', { class: 'data' },
       h('tr', {}, ['גליון', 'מצב', 'נשלחו', 'ממתינים', 'בניסיון חוזר', 'הניסיון הבא', ''].map((t) => h('th', {}, t))),
       d.campaigns.map((c) => h('tr', {}, h('td', {}, h('a', { href: `#/stats/${c.id}` }, c.subject || '(ללא נושא)')), h('td', {}, tag(CAMP_STATUS, c.status)),
         h('td', { class: 'num' }, fmt(c.sent)), h('td', { class: 'num' }, fmt(c.pending)), h('td', { class: 'num' }, fmt(c.retrying)),
         h('td', { class: 'num' }, c.status === 'scheduled' ? `מתוזמן ל-${date(c.scheduled_at)}` : date(c.next_retry)),
-        h('td', {}, c.status === 'sending' ? act(c.id, 'pause', 'השהיה', 'small danger') : c.status === 'paused' ? act(c.id, 'resume', 'המשך') : act(c.id, 'unschedule', 'ביטול תזמון')))))) : h('p', { class: 'muted' }, 'התור ריק. אין גליונות בשליחה או בתזמון.'),
+        h('td', {}, c.status === 'sending' ? act(c.id, 'pause', 'השהיה', 'small danger') : c.status === 'paused' ? act(c.id, 'resume', 'המשך שליחה (רק למי שלא קיבל)') : act(c.id, 'unschedule', 'ביטול תזמון')))))) : h('p', { class: 'muted' }, 'התור ריק. אין גליונות בשליחה או בתזמון.'),
   ]);
 }
 
