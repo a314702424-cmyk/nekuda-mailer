@@ -96,6 +96,17 @@ export function sentToday(db) {
   return Number(db.get('SELECT COUNT(*) n FROM deliveries WHERE sent_at >= ?', Math.floor(d.getTime() / 1000)).n);
 }
 
+/** התאריך של היום לפי שעון השרת, באותה הגדרה של "היום" שבה נספרות ההודעות. */
+export function todayKey() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+
+/** מנות שליחה שנוספו ידנית להיום. מתאפסות לבד כשמתחלף היום. */
+export function dailyExtra(settings) {
+  try { const x = JSON.parse(settings.dailyExtra || '{}'); return x.date === todayKey() ? Math.max(0, Number(x.count) || 0) : 0; } catch { return 0; }
+}
+
+/** התקרה היומית בפועל: התקרה הקבועה ועוד התוספת של היום. 0 = ללא תקרה. */
+export function dailyTotal(settings) { const base = Number(settings.dailyLimit) || 0; return base > 0 ? base + dailyExtra(settings) : 0; }
+
 export class Worker {
   constructor(db, log = console) { this.db = db; this.log = log; this.running = false; this.state = { lastError: '', lastTick: 0 }; }
 
@@ -126,7 +137,7 @@ export class Worker {
     this.state.paused = pause.paused ? pause.reason : '';
     if (pause.paused) return 0;
     const rate = Math.max(0.1, Number(settings.sendPerSecond) || 5);
-    const dailyLimit = Number(settings.dailyLimit) || 0;
+    const dailyLimit = dailyTotal(settings);
     let handled = 0;
 
     for (const campaign of db.all("SELECT * FROM campaigns WHERE status='sending' ORDER BY started_at")) {

@@ -8,7 +8,7 @@ import { parseContacts, isEmail, csvCell } from './csv.js';
 import { defaultDesign, letterDesign, newsletterDesign, htmlToText } from '../web/shared/render.js';
 import { checkEmail, extractLinks } from '../web/shared/check.js';
 import { campaignHtml, makeToken, personalize, prepareCampaign } from './track.js';
-import { enqueueCampaign, sentToday, campaignAttachments } from './worker.js';
+import { enqueueCampaign, sentToday, campaignAttachments, dailyExtra, dailyTotal, todayKey } from './worker.js';
 import { buildMessage, SmtpConnection, smtpOptions } from './mailer.js';
 import { ALL_PERMS, permFor } from '../web/shared/perms.js';
 import { htmlToPdf, chromePath } from './pdf.js';
@@ -205,7 +205,7 @@ export function registerApi(router, { db, worker, version, restart = null }) {
       lists: Number(db.get('SELECT COUNT(*) n FROM lists').n),
       campaigns: Number(db.get('SELECT COUNT(*) n FROM campaigns').n),
       sentToday: sentToday(db),
-      dailyLimit: Number(db.setting('dailyLimit')) || 0,
+      dailyLimit: dailyTotal(db.settings()),
       queue: Number(db.get("SELECT COUNT(*) n FROM deliveries WHERE status='pending'").n),
       worker: worker ? worker.state : null,
       pause: pauseInfo(db.settings()),
@@ -263,10 +263,24 @@ export function registerApi(router, { db, worker, version, restart = null }) {
   });
 
   // ---------- תור שליחה ----------
+  // מנת שליחה נוספת להיום בלבד, מעבר לתקרה היומית. count חיובי מוסיף, reset מבטל את התוספת
+  api('POST', '/queue/extra', ({ res, body }) => {
+    const base = Number(db.setting('dailyLimit')) || 0;
+    need(base > 0, 'לא הוגדרה תקרה יומית, כך שאין מה להוסיף: השליחה לא מוגבלת');
+    let count = 0;
+    if (!body.reset) {
+      const add = Math.floor(Number(body.count));
+      need(add >= 1 && add <= 200000, 'מספר ההודעות להוספה צריך להיות בין 1 ל-200,000');
+      count = dailyExtra(db.settings()) + add;
+    }
+    db.setSetting('dailyExtra', JSON.stringify({ date: todayKey(), count }));
+    json(res, { ok: true, dailyExtra: count, dailyLimit: base + count, sentToday: sentToday(db) });
+  });
+
   api('GET', '/queue', ({ res }) => {
     json(res, {
       worker: worker ? worker.state : null,
-      sentToday: sentToday(db), dailyLimit: Number(db.setting('dailyLimit')) || 0, sendPerSecond: Number(db.setting('sendPerSecond')) || 0,
+      sentToday: sentToday(db), dailyLimit: dailyTotal(db.settings()), dailyBase: Number(db.setting('dailyLimit')) || 0, dailyExtra: dailyExtra(db.settings()), sendPerSecond: Number(db.setting('sendPerSecond')) || 0,
       campaigns: db.all(`SELECT c.id, c.subject, c.status, c.scheduled_at,
         (SELECT COUNT(*) FROM deliveries d WHERE d.campaign_id=c.id AND d.status='pending') pending,
         (SELECT COUNT(*) FROM deliveries d WHERE d.campaign_id=c.id AND d.status='pending' AND d.tries>0) retrying,
