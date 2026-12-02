@@ -1008,6 +1008,26 @@ try {
   }
   step('שני טורים: גודל התמונה, מיקומה, קישור, חלוקת רוחב ויישור לגובה');
 
+  // --- גרסה 0.9.5: מנת שליחה נוספת להיום ---
+  {
+    const { dailyTotal, dailyExtra, todayKey } = await import('../src/worker.js');
+    assert.equal(dailyTotal({ dailyLimit: '0', dailyExtra: JSON.stringify({ date: todayKey(), count: 300 }) }), 0, 'בלי תקרה אין הגבלה');
+    assert.equal(dailyTotal({ dailyLimit: '500', dailyExtra: JSON.stringify({ date: todayKey(), count: 300 }) }), 800);
+    assert.equal(dailyExtra({ dailyExtra: JSON.stringify({ date: '2020-01-01', count: 300 }) }), 0, 'תוספת של יום אחר לא נספרת');
+    const keep = app.db.setting('dailyLimit');
+    app.db.setSetting('dailyLimit', '0');
+    assert.equal((await call('POST', '/api/queue/extra', { count: 100 })).status, 400, 'אין תוספת בלי תקרה');
+    app.db.setSetting('dailyLimit', '500');
+    assert.equal((await call('POST', '/api/queue/extra', { count: 0 })).status, 400);
+    assert.equal((await ok('POST', '/api/queue/extra', { count: 500 })).dailyLimit, 1000);
+    assert.equal((await ok('POST', '/api/queue/extra', { count: 250 })).dailyExtra, 750, 'מנות מצטברות');
+    const q = await ok('GET', '/api/queue');
+    assert.ok(q.dailyLimit === 1250 && q.dailyBase === 500 && q.dailyExtra === 750);
+    assert.equal((await ok('POST', '/api/queue/extra', { reset: true })).dailyLimit, 500);
+    app.db.setSetting('dailyLimit', keep || '0');
+  }
+  step('מנת שליחה נוספת להיום: מצטברת, מתאפסת למחרת, וניתנת לביטול');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
