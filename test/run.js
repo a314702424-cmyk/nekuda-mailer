@@ -1071,6 +1071,30 @@ try {
   }
   step('חסימת השרת אצל ספק: הנמען נשאר פעיל, שחזור של מי שנחסם בטעות, והחזרה לתור');
 
+  // --- גרסה 0.9.7: שליחה רק לדומיינים מסוימים ---
+  {
+    const l = (await ok('POST', '/api/lists', { name: 'סינון ספקים' })).id;
+    await ok('POST', '/api/import', { text: 'g1@gmail.com\nG2@Gmail.com\no1@hotmail.com\nw1@walla.co.il\nfake@notgmail.com', listIds: [l] });
+    const camp = await ok('POST', '/api/campaigns', { subject: 'סינון' });
+    await ok('PUT', `/api/campaigns/${camp.id}`, { subject: 'סינון', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: defaultDesign(), html: '', listIds: [l] });
+    assert.equal((await call('POST', '/api/queue/domains', { domains: '!!!' })).status, 400);
+    assert.deepEqual((await ok('POST', '/api/queue/domains', { domains: '@Gmail.com; googlemail.com' })).domains, ['gmail.com', 'googlemail.com']);
+    await ok('POST', `/api/campaigns/${camp.id}/send`, {});
+    let before = received.length;
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    assert.equal(received.length, before + 2, 'רק נמעני Gmail קיבלו');
+    const q = await ok('GET', '/api/queue');
+    assert.equal(q.pendingMatching, 0);
+    assert.equal(q.campaigns.find((c) => c.id === camp.id).pending, 3, 'השאר ממתינים בתור והגליון לא נסגר');
+    assert.equal((await ok('GET', `/api/campaigns/${camp.id}`)).status, 'sending');
+    assert.deepEqual((await ok('POST', '/api/queue/domains', { domains: '' })).domains, []);
+    before = received.length;
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    assert.equal(received.length, before + 3, 'אחרי ביטול הסינון השאר מקבלים, בלי כפילויות');
+    assert.equal((await ok('GET', `/api/campaigns/${camp.id}`)).status, 'sent');
+  }
+  step('שליחה רק לדומיינים מסוימים: השאר מחכים בתור עד ביטול הסינון');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
