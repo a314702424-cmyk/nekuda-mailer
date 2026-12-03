@@ -456,6 +456,18 @@ async function statsPage(id) {
     h('div', { class: 'card' }, h('h2', {}, 'קישורים'), d.links.length ? h('div', { class: 'scroll' }, h('table', { class: 'data' },
       h('tr', {}, ['קישור', 'לחיצות', 'לוחצים ייחודיים'].map((t) => h('th', {}, t))),
       d.links.map((l) => h('tr', {}, h('td', { class: 'ltr', style: 'word-break:break-all' }, l.url), h('td', { class: 'num' }, fmt(l.clicks)), h('td', { class: 'num' }, fmt(l.uniq)))))) : h('p', { class: 'muted' }, 'אין קישורים במעקב.')),
+    (() => {
+      const kinds = d.bounceKinds || []; if (!kinds.length) return null;
+      const label = (k) => (k === 'microsoft' ? 'השרת חסום אצל Microsoft (Outlook, Hotmail, Live וארגונים על Microsoft 365)' : k.startsWith('list:') ? `השרת מופיע ברשימה שחורה: ${k.slice(5)}` : k === 'block' ? 'נדחה בגלל חסימה או מדיניות של הספק' : k === 'full' ? 'תיבה מלאה' : k === 'unknown' ? 'כתובת לא קיימת' : 'סיבה אחרת');
+      const blocked = kinds.filter((k) => k.kind === 'microsoft' || k.kind === 'block' || k.kind.startsWith('list:')).reduce((n, k) => n + k.n, 0);
+      return h('div', { class: 'card' }, h('h2', {}, 'סיבות הקפיצה'),
+        h('table', { class: 'data' }, kinds.map((k) => h('tr', {}, h('td', {}, label(k.kind)), h('td', { class: 'num' }, fmt(k.n))))),
+        blocked ? h('div', { class: 'notice' }, `${fmt(blocked)} הודעות נדחו כי כתובת השרת חסומה אצל הספק, לא כי הכתובת של הנמען שגויה. הנמענים האלה נשארים פעילים ברשימה. אחרי שהחסימה מוסרת אפשר לשלוח להם שוב.`) : null,
+        blocked && can('campaigns.send') ? h('button', { class: 'small', onclick: safe(async () => {
+          if (!window.confirm('להחזיר לתור את מי שנדחה בגלל חסימת השרת? כדאי לעשות זאת רק אחרי שהחסימה הוסרה, אחרת ההודעות יידחו שוב.')) return;
+          const r = await api('POST', `/campaigns/${id}/requeue-blocked`, {}); toast(`${fmt(r.queued)} נמענים הוחזרו לתור`); route();
+        }) }, 'החזרה לתור של מי שנחסם') : null);
+    })(),
     d.errors.length ? h('div', { class: 'card' }, h('h2', {}, 'שגיאות שליחה נפוצות'), h('table', { class: 'data' },
       d.errors.map((e) => h('tr', {}, h('td', { class: 'ltr' }, e.error), h('td', { class: 'num' }, fmt(e.n)))))) : null,
     d.ab ? h('div', { class: 'card' }, h('h2', {}, 'בדיקת A/B לשורת הנושא'), h('table', { class: 'data' },
