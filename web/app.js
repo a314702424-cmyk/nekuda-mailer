@@ -540,6 +540,19 @@ async function queuePage() {
       h('div', { class: 'stat' }, h('b', {}, `${d.sendPerSecond}`), h('span', {}, 'הודעות בשנייה')),
       h('div', { class: 'stat' }, h('b', {}, fmt(d.campaigns.reduce((n, c) => n + c.pending, 0))), h('span', {}, 'ממתינים בסך הכול'))),
     d.dailyLimit && d.sentToday >= d.dailyLimit ? h('div', { class: 'notice' }, 'התקרה היומית מולאה. השליחה תמשיך מחר, או היום אם מוסיפים מנת שליחה.') : null,
+    can('campaigns.send') ? (() => {
+      const active = (d.onlyDomains || []).length > 0;
+      const box = h('input', { type: 'text', class: 'ltr', style: 'max-width:340px', placeholder: 'gmail.com, googlemail.com', value: (d.onlyDomains || []).join(', ') });
+      const save = (v) => safe(async () => { const r = await api('POST', '/queue/domains', { domains: v === undefined ? box.value : v }); toast(r.domains.length ? `השליחה מוגבלת ל: ${r.domains.join(', ')}` : 'הסינון בוטל. השליחה ממשיכה לכל הנמענים'); route(); });
+      return h('div', { class: 'card' },
+        h('div', { class: 'row', style: 'align-items:center;gap:10px;flex-wrap:wrap' },
+          h('b', {}, 'שליחה רק לספקי דואר מסוימים'), box,
+          h('button', { class: 'small', onclick: save('gmail.com, googlemail.com') }, 'Gmail בלבד'),
+          h('button', { class: 'small primary', onclick: save() }, 'שמירה'),
+          active ? h('button', { class: 'small', onclick: save('') }, 'ביטול הסינון (שליחה לכולם)') : null),
+        active ? h('div', { class: 'notice' }, `הסינון פעיל: נשלח רק לכתובות ${d.onlyDomains.join(', ')}. ממתינים שמתאימים לסינון: ${fmt(d.pendingMatching || 0)}. שאר הנמענים נשארים בתור ויקבלו אחרי ביטול הסינון.`)
+          : h('p', { class: 'muted small-note' }, 'שימושי כשספק מסוים חוסם את השרת: ממשיכים לשלוח לשאר, והנמענים של הספק החסום מחכים בתור.'));
+    })() : null,
     d.dailyBase && can('campaigns.send') ? h('div', { class: 'card' },
       h('div', { class: 'row', style: 'align-items:center;gap:10px;flex-wrap:wrap' },
         h('b', {}, 'מנות שליחה להיום'),
