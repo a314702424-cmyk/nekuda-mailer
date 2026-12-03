@@ -107,6 +107,11 @@ export function dailyExtra(settings) {
 /** התקרה היומית בפועל: התקרה הקבועה ועוד התוספת של היום. 0 = ללא תקרה. */
 export function dailyTotal(settings) { const base = Number(settings.dailyLimit) || 0; return base > 0 ? base + dailyExtra(settings) : 0; }
 
+/** רשימת הדומיינים שאליהם השליחה מוגבלת כרגע (למשל gmail.com). ריק = שולחים לכולם. */
+export function sendDomains(settings) {
+  return [...new Set(String(settings.sendOnlyDomains || '').toLowerCase().split(/[\s,;]+/).map((d) => d.replace(/^@/, '').trim()).filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)))].slice(0, 30);
+}
+
 export class Worker {
   constructor(db, log = console) { this.db = db; this.log = log; this.running = false; this.state = { lastError: '', lastTick: 0 }; }
 
@@ -138,6 +143,10 @@ export class Worker {
     if (pause.paused) return 0;
     const rate = Math.max(0.1, Number(settings.sendPerSecond) || 5);
     const dailyLimit = dailyTotal(settings);
+    // הגבלת השליחה לדומיינים מסוימים: שאר הנמענים נשארים ממתינים בתור עד שמבטלים את הסינון
+    const domains = sendDomains(settings);
+    const domainSql = domains.length ? ` AND (${domains.map(() => 'lower(s.email) LIKE ?').join(' OR ')})` : '';
+    const domainArgs = domains.map((d) => `%@${d}`);
     let handled = 0;
 
     for (const campaign of db.all("SELECT * FROM campaigns WHERE status='sending' ORDER BY started_at")) {
@@ -147,7 +156,7 @@ export class Worker {
 
       const batch = db.all(`SELECT d.subscriber_id, d.tries, d.variant, s.email, s.name, s.status, s.fields FROM deliveries d
         JOIN subscribers s ON s.id = d.subscriber_id
-        WHERE d.campaign_id=? AND d.status='pending' AND d.next_try <= ? LIMIT ?`, campaign.id, now(), budget);
+        WHERE d.campaign_id=? AND d.status='pending' AND d.next_try <= ?${domainSql} LIMIT ?`, campaign.id, now(), ...domainArgs, budget);
 
       if (!batch.length) {
         const left = Number(db.get("SELECT COUNT(*) n FROM deliveries WHERE campaign_id=? AND status='pending'", campaign.id).n);
