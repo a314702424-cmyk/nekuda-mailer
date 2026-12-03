@@ -8,6 +8,7 @@ import { parseContacts, isEmail, csvCell } from './csv.js';
 import { defaultDesign, letterDesign, newsletterDesign, htmlToText } from '../web/shared/render.js';
 import { checkEmail, extractLinks } from '../web/shared/check.js';
 import { campaignHtml, makeToken, personalize, prepareCampaign } from './track.js';
+import { BLOCK_RE, bounceKind } from './bounce.js';
 import { enqueueCampaign, sentToday, campaignAttachments, dailyExtra, dailyTotal, todayKey } from './worker.js';
 import { buildMessage, SmtpConnection, smtpOptions } from './mailer.js';
 import { ALL_PERMS, permFor } from '../web/shared/perms.js';
@@ -721,6 +722,19 @@ export function registerApi(router, { db, worker, version, restart = null }) {
     db.run('UPDATE campaigns SET status=?, scheduled_at=NULL, updated_at=? WHERE id=?', to, now(), c.id);
     json(res, { ok: true });
   };
+  // מחזיר לתור את מי שלא קיבל רק בגלל חסימת השרת אצל הספק. לשימוש אחרי שהחסימה הוסרה
+  api('POST', '/campaigns/:id/requeue-blocked', ({ res, params }) => {
+    const c = db.get('SELECT id, status, auto FROM campaigns WHERE id=?', Number(params.id));
+    need(c, 'הגליון לא נמצא', 404);
+    need(['sending', 'paused', 'sent'].includes(c.status) && !c.auto, 'אפשר להחזיר לתור רק בגליון שנשלח או נמצא בשליחה', 409);
+    const rows = db.all(`SELECT d.subscriber_id sid, d.error FROM deliveries d JOIN subscribers s ON s.id=d.subscriber_id
+      WHERE d.campaign_id=? AND d.status='bounced' AND s.status='active'`, c.id).filter((r) => BLOCK_RE.test(r.error || '') && !['full', 'unknown'].includes(bounceKind(r.error)));
+    db.tx(() => {
+      for (const r of rows) db.run("UPDATE deliveries SET status='pending', tries=0, next_try=0, error=NULL, sent_at=NULL WHERE campaign_id=? AND subscriber_id=?", c.id, r.sid);
+      if (rows.length && c.status === 'sent') db.run("UPDATE campaigns SET status='sending', updated_at=? WHERE id=?", now(), c.id);
+    });
+    json(res, { ok: true, queued: rows.length });
+  });
   api('POST', '/campaigns/:id/pause', flip('sending', 'paused'));
   api('POST', '/campaigns/:id/resume', flip('paused', 'sending'));
   api('POST', '/campaigns/:id/unschedule', flip('scheduled', 'draft'));
@@ -748,6 +762,12 @@ export function registerApi(router, { db, worker, version, restart = null }) {
       links: db.all(`SELECT l.id, l.url, l.clicks, (SELECT COUNT(*) FROM link_clicks lc WHERE lc.link_id=l.id) uniq
         FROM links l WHERE l.campaign_id=? ORDER BY l.clicks DESC`, c.id).map((l) => ({ ...l, uniq: Number(l.uniq) })),
       bounces: db.all('SELECT type, COUNT(*) n FROM bounces WHERE campaign_id=? GROUP BY type', c.id).map((b) => ({ type: b.type, n: Number(b.n) })),
+      // סיכום הקפיצות לפי סיבה: כתובת לא קיימת, חסימת השרת אצל ספק, תיבה מלאה
+      bounceKinds: (() => {
+        const kinds = {};
+        for (const r of db.all("SELECT error FROM deliveries WHERE campaign_id=? AND status='bounced'", c.id)) { const k = bounceKind(r.error); kinds[k] = (kinds[k] || 0) + 1; }
+        return Object.entries(kinds).map(([kind, n]) => ({ kind, n })).sort((a, b) => b.n - a.n);
+      })(),
       errors: db.all("SELECT error, COUNT(*) n FROM deliveries WHERE campaign_id=? AND status IN ('failed','bounced') AND error IS NOT NULL GROUP BY error ORDER BY n DESC LIMIT 10", c.id)
         .map((e) => ({ error: e.error, n: Number(e.n) })),
     });
