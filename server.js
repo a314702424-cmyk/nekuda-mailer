@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb } from './src/db.js';
+import { repairBlocked } from './src/bounce.js';
 import { Router, HttpError, json, send, readBody, serveFile } from './src/http.js';
 import { registerApi, sessionUser } from './src/api.js';
 import { registerPublic } from './src/public.js';
@@ -14,6 +15,8 @@ const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf
 
 export function createApp({ dataDir, startWorker = true, log = console, restart = null } = {}) {
   const db = openDb(dataDir);
+  // נמענים שסומנו בטעות כ"קפצו" בגלל חסימת השרת אצל ספק חוזרים להיות פעילים
+  try { const n = repairBlocked(db); if (n) log.info(`[bounce] ${n} נמענים שוחזרו: נדחו בגלל חסימת השרת ולא בגלל כתובת שגויה`); } catch (e) { log.error('[bounce]', e.message); }
   const worker = new Worker(db, log);
   const router = new Router();
   const webDir = path.join(ROOT, 'web');
