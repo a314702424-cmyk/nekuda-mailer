@@ -1028,6 +1028,49 @@ try {
   }
   step('מנת שליחה נוספת להיום: מצטברת, מתאפסת למחרת, וניתנת לביטול');
 
+  // --- גרסה 0.9.6: חסימת השרת אצל ספק אינה כתובת מתה ---
+  {
+    const { parseBounce: pb, applyBounce: ab, repairBlocked, bounceKind } = await import('../src/bounce.js');
+    const dsn = (rcpt, status, diag) => `To: bounce@nekuda.test\r\n\r\nFinal-Recipient: rfc822; ${rcpt}\r\nStatus: ${status}\r\nDiagnostic-Code: smtp; ${diag}\r\n`;
+    const MS = '550 5.7.511 Access denied, banned sender[157.230.17.150]. To request removal from this list please forward this message to delist@microsoft.com. [ZR1PEPF.eurprd05.prod.outlook.com]';
+    const RATS = '554 5.7.1 Service unavailable; Client host [157.230.17.150] blocked using spam.spamrats.com';
+    const FULL = "552-5.2.2 The recipient's inbox is out of storage space and inactive. - gsmtp";
+    const GONE = '554 5.1.2 Recipient address rejected: User unknown';
+    assert.equal(pb(dsn('a@hotmail.test', '5.7.511', MS)).type, 'block');
+    assert.equal(pb(dsn('a@x.test', '5.7.1', RATS)).type, 'block');
+    assert.equal(pb(dsn('a@gmail.test', '5.2.2', FULL)).type, 'soft');
+    assert.equal(pb(dsn('a@x.test', '5.1.2', GONE)).type, 'hard');
+    assert.deepEqual([MS, RATS, FULL, GONE].map(bounceKind), ['microsoft', 'list:spam.spamrats.com', 'full', 'unknown']);
+    const l = (await ok('POST', '/api/lists', { name: 'חסימות' })).id;
+    await ok('POST', '/api/import', { text: 'ms1@hotmail.test\nms2@hotmail.test\ngone@x.test\nok@x.test', listIds: [l] });
+    const camp = await ok('POST', '/api/campaigns', { subject: 'חסימה' });
+    await ok('PUT', `/api/campaigns/${camp.id}`, { subject: 'חסימה', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: defaultDesign(), html: '', listIds: [l] });
+    await ok('POST', `/api/campaigns/${camp.id}/send`, {});
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    const sid = (e) => app.db.get('SELECT id FROM subscribers WHERE email=?', e).id;
+    const st = (e) => app.db.get('SELECT status FROM subscribers WHERE email=?', e).status;
+    const mark = (e, err) => app.db.run("UPDATE deliveries SET status='bounced', error=? WHERE campaign_id=? AND subscriber_id=?", err, camp.id, sid(e));
+    // קפיצה חדשה מסוג חסימה: הנמען נשאר פעיל
+    ab(app.db, pb(dsn('ms1@hotmail.test', '5.7.511', MS))); mark('ms1@hotmail.test', MS);
+    assert.equal(st('ms1@hotmail.test'), 'active', 'חסימת השרת לא חוסמת את הנמען');
+    // מצב ישן: נמען שכבר סומן כקפץ בגלל חסימה, ונמען שבאמת לא קיים
+    app.db.run("INSERT INTO bounces(subscriber_id, campaign_id, type, detail, created_at) VALUES(?,?,?,?,?)", sid('ms2@hotmail.test'), camp.id, 'hard', MS, 1);
+    app.db.run("UPDATE subscribers SET status='bounced' WHERE id=?", sid('ms2@hotmail.test')); mark('ms2@hotmail.test', MS);
+    ab(app.db, pb(dsn('gone@x.test', '5.1.2', GONE))); mark('gone@x.test', GONE);
+    assert.equal(repairBlocked(app.db), 1);
+    assert.equal(st('ms2@hotmail.test'), 'active', 'נמען שנחסם בטעות שוחזר');
+    assert.equal(st('gone@x.test'), 'bounced', 'כתובת שלא קיימת נשארת חסומה');
+    assert.equal(repairBlocked(app.db), 0, 'התיקון לא חוזר על עצמו');
+    const stats = await ok('GET', `/api/campaigns/${camp.id}/stats`);
+    assert.deepEqual(stats.bounceKinds, [{ kind: 'microsoft', n: 2 }, { kind: 'unknown', n: 1 }]);
+    const before = received.length;
+    assert.equal((await ok('POST', `/api/campaigns/${camp.id}/requeue-blocked`, {})).queued, 2);
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    assert.equal(received.length, before + 2, 'רק מי שנחסם מקבל שוב');
+    assert.equal((await ok('POST', `/api/campaigns/${camp.id}/requeue-blocked`, {})).queued, 0);
+  }
+  step('חסימת השרת אצל ספק: הנמען נשאר פעיל, שחזור של מי שנחסם בטעות, והחזרה לתור');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
