@@ -771,6 +771,28 @@ async function subscribersPage() {
         h('button', { disabled: page <= 1, onclick: () => { page--; load(); } }, 'הקודם'), `עמוד ${page} מתוך ${fmt(pages)}`,
         h('button', { disabled: page >= pages, onclick: () => { page++; load(); } }, 'הבא')));
   });
+  // תיקון שגיאות הקלדה בדומיינים: מציג מה נמצא, והמנהל מאשר מה לתקן
+  const domainFixes = safe(async () => {
+    const d = await api('GET', '/subscribers/domain-fixes');
+    const rows = d.fixes.map((f) => ({ ...f, check: h('input', { type: 'checkbox', checked: f.sure }), target: h('input', { type: 'text', class: 'ltr', value: f.to, style: 'width:170px' }) }));
+    const from = h('input', { type: 'text', class: 'ltr', placeholder: 'gmaii.com', style: 'width:170px' }); const to = h('input', { type: 'text', class: 'ltr', placeholder: 'gmail.com', style: 'width:170px' });
+    dialog('תיקון דומיינים שגויים', h('div', { style: 'min-width:min(680px,90vw)' },
+      h('p', { class: 'muted' }, 'המערכת מצאה כתובות שהדומיין שלהן נראה כשגיאת הקלדה. מסמנים מה לתקן. כתובת שהתיקון שלה כבר קיימת במערכת תתמזג עם הקיימת, בלי כפילות. מי שסומן "קפץ" בגלל הדומיין השגוי יחזור להיות פעיל, ובגליון שנמצא בשליחה הוא יחזור לתור.'),
+      rows.length ? h('div', { class: 'scroll', style: 'max-height:320px;overflow:auto' }, h('table', { class: 'data' },
+        h('tr', {}, ['לתקן', 'הדומיין השגוי', 'נמענים', 'יתוקן ל', ''].map((t) => h('th', {}, t))),
+        rows.map((r) => h('tr', {}, h('td', {}, r.check), h('td', { class: 'ltr' }, r.from), h('td', { class: 'num' }, fmt(r.count)), h('td', {}, r.target), h('td', { class: 'muted' }, r.sure ? '' : 'חשד בלבד, כדאי לבדוק'))))) : h('p', { class: 'notice' }, 'לא נמצאו דומיינים חשודים.'),
+      h('div', { class: 'row', style: 'margin-top:12px;align-items:center;gap:8px;flex-wrap:wrap' }, h('b', {}, 'תיקון ידני:'), from, h('span', {}, '←'), to)), (close) => [
+      h('button', { onclick: close }, 'ביטול'),
+      h('button', { class: 'primary', onclick: safe(async () => {
+        const fixes = rows.filter((r) => r.check.checked).map((r) => ({ from: r.from, to: r.target.value.trim() }));
+        if (from.value.trim() && to.value.trim()) fixes.push({ from: from.value.trim(), to: to.value.trim() });
+        if (!fixes.length) { toast('לא סומן דומיין לתיקון', true); return; }
+        const total = rows.filter((r) => r.check.checked).reduce((n, r) => n + r.count, 0);
+        if (!window.confirm(`לתקן ${fixes.length} דומיינים${total ? ` (${fmt(total)} כתובות)` : ''}? מומלץ להוריד גיבוי לפני כן (הגדרות ← גיבויים).`)) return;
+        const r = await api('POST', '/subscribers/domain-fixes', { fixes });
+        close(); toast(`תוקנו ${fmt(r.changed)} כתובות, ${fmt(r.merged)} מוזגו עם כתובת קיימת, ${fmt(r.reactivated)} חזרו להיות פעילים, ${fmt(r.requeued)} חזרו לתור`); load();
+      }) }, 'תיקון המסומנים')]);
+  });
   const bulk = safe(async () => {
     const filter = { q: q.value, status: status.value, list: list.value };
     const filtered = !!(q.value.trim() || status.value || list.value);
@@ -804,6 +826,7 @@ async function subscribersPage() {
   shell([
     h('div', { class: 'bar' }, h('h1', {}, 'נמענים'),
       can('subscribers.edit') ? h('button', { onclick: bulk }, 'פעולה על כל התוצאות') : null,
+      isAdmin() ? h('button', { onclick: domainFixes }, 'תיקון דומיינים שגויים') : null,
       can('subscribers.export') ? h('button', { onclick: () => { window.location = '/api/export?' + new URLSearchParams({ status: status.value, list: list.value }); } }, 'ייצוא ל-CSV') : null,
       can('subscribers.edit') ? h('button', { class: 'primary', onclick: () => edit(null) }, 'נמען חדש') : null),
     h('div', { class: 'row', style: 'margin-bottom:12px' }, h('div', { class: 'grow' }, q), h('div', {}, status), h('div', {}, list)),
