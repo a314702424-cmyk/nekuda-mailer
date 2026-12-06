@@ -781,6 +781,7 @@ async function subscribersPage() {
       rows.length ? h('div', { class: 'scroll', style: 'max-height:320px;overflow:auto' }, h('table', { class: 'data' },
         h('tr', {}, ['לתקן', 'הדומיין השגוי', 'נמענים', 'יתוקן ל', ''].map((t) => h('th', {}, t))),
         rows.map((r) => h('tr', {}, h('td', {}, r.check), h('td', { class: 'ltr' }, r.from), h('td', { class: 'num' }, fmt(r.count)), h('td', {}, r.target), h('td', { class: 'muted' }, r.sure ? '' : 'חשד בלבד, כדאי לבדוק'))))) : h('p', { class: 'notice' }, 'לא נמצאו דומיינים חשודים.'),
+      rows.length ? h('div', { class: 'row', style: 'margin-top:8px;gap:8px' }, h('button', { type: 'button', class: 'small', onclick: () => rows.forEach((r) => { r.check.checked = true; }) }, 'סימון הכול (כולל החשודים)'), h('button', { type: 'button', class: 'small', onclick: () => rows.forEach((r) => { r.check.checked = r.sure; }) }, 'רק הוודאיים'), h('button', { type: 'button', class: 'small', onclick: () => rows.forEach((r) => { r.check.checked = false; }) }, 'ניקוי')) : null,
       h('div', { class: 'row', style: 'margin-top:12px;align-items:center;gap:8px;flex-wrap:wrap' }, h('b', {}, 'תיקון ידני:'), from, h('span', {}, '←'), to)), (close) => [
       h('button', { onclick: close }, 'ביטול'),
       h('button', { class: 'primary', onclick: safe(async () => {
@@ -792,6 +793,43 @@ async function subscribersPage() {
         const r = await api('POST', '/subscribers/domain-fixes', { fixes });
         close(); toast(`תוקנו ${fmt(r.changed)} כתובות, ${fmt(r.merged)} מוזגו עם כתובת קיימת, ${fmt(r.reactivated)} חזרו להיות פעילים, ${fmt(r.requeued)} חזרו לתור`); load();
       }) }, 'תיקון המסומנים')]);
+  });
+  // ניקוי כתובות פגומות: בדיקה ברקע בשרת, סיכום, ואז חסימה או מחיקה של מה שנבחר
+  const cleanup = safe(async () => {
+    const body = h('div', { style: 'min-width:min(640px,88vw)' });
+    let timer = null; let closed = false;
+    const boxes = {};
+    const action = h('select', {}, h('option', { value: 'block' }, 'לסמן כחסומים (נשארים במערכת, לא מקבלים דואר)'), h('option', { value: 'delete' }, 'למחוק לגמרי מהמערכת'));
+    const LABEL = { invalid: 'מבנה הכתובת שגוי', nodomain: 'הדומיין לא קיים', nomail: 'הדומיין קיים אבל לא מקבל דואר' };
+    const draw = (d) => {
+      if (!d.exists) { body.replaceChildren(h('p', { class: 'muted' }, 'הבדיקה עוברת על כל הנמענים ומאתרת כתובות שאי אפשר לשלוח אליהן: כתובות שהמבנה שלהן שגוי, ודומיינים שלא קיימים או שלא מקבלים דואר. כדאי להריץ אותה אחרי "תיקון דומיינים שגויים". שום דבר לא משתנה עד שמאשרים.')); return; }
+      if (d.running) { body.replaceChildren(h('p', {}, `בודק דומיינים: ${fmt(d.done)} מתוך ${fmt(d.total)}`), h('progress', { max: d.total || 1, value: d.done, style: 'width:100%' })); return; }
+      const total = d.counts.invalid + d.counts.nodomain + d.counts.nomail;
+      body.replaceChildren(
+        h('p', {}, total ? `נמצאו ${fmt(total)} כתובות פגומות. מסמנים במה לטפל:` : 'לא נמצאו כתובות פגומות.'),
+        total ? h('table', { class: 'data' }, h('tr', {}, ['לטפל', 'סוג הבעיה', 'כתובות', 'מתוכן פעילות'].map((t) => h('th', {}, t))),
+          Object.keys(LABEL).map((k) => { boxes[k] = boxes[k] || h('input', { type: 'checkbox', checked: true }); boxes[k].disabled = !d.counts[k];
+            return h('tr', {}, h('td', {}, boxes[k]), h('td', {}, LABEL[k]), h('td', { class: 'num' }, fmt(d.counts[k])), h('td', { class: 'num' }, fmt(d.active[k]))); })) : null,
+        d.topDomains.length ? h('p', { class: 'muted small-note ltr', style: 'margin-top:8px' }, d.topDomains.map((t) => `${t.domain} (${t.n})`).join(' · ')) : null,
+        d.sample.length ? h('p', { class: 'muted small-note ltr' }, d.sample.join(' · ')) : null,
+        d.unknown ? h('p', { class: 'muted small-note' }, `${fmt(d.unknown)} כתובות לא נבדקו כי שרת ה-DNS של הדומיין שלהן לא ענה. הן לא יושפעו.`) : null,
+        total ? h('div', { class: 'row', style: 'margin-top:10px;gap:10px;align-items:center;flex-wrap:wrap' }, h('a', { class: 'btn small', href: '/api/subscribers/cleanup/export.csv' }, 'הורדת הרשימה המלאה (CSV)'), h('b', {}, 'מה לעשות איתן:'), action) : null);
+    };
+    const poll = async () => { if (closed) return; const d = await api('GET', '/subscribers/cleanup'); draw(d); if (d.running) timer = setTimeout(() => poll().catch(() => {}), 1500); };
+    const dlg = dialog('ניקוי כתובות פגומות', body, (close) => [
+      h('button', { onclick: close }, 'סגירה'),
+      h('button', { onclick: safe(async () => { draw(await api('POST', '/subscribers/cleanup/scan', {})); clearTimeout(timer); timer = setTimeout(() => poll().catch(() => {}), 1200); }) }, 'התחלת בדיקה'),
+      h('button', { class: 'danger', onclick: safe(async () => {
+        const kinds = Object.keys(boxes).filter((k) => boxes[k].checked && !boxes[k].disabled);
+        if (!kinds.length) { toast('קודם מריצים בדיקה ומסמנים במה לטפל', true); return; }
+        let headers = {};
+        if (action.value === 'delete') { headers = await confirmDelete('את כל הכתובות הפגומות שסומנו'); if (!headers) return; }
+        else if (!window.confirm('לסמן את הכתובות הפגומות שסומנו כחסומות?')) return;
+        const r = await api('POST', '/subscribers/cleanup/apply', { kinds, action: action.value }, { headers });
+        close(); toast(r.action === 'delete' ? `נמחקו ${fmt(r.affected)} כתובות פגומות` : `${fmt(r.affected)} כתובות פגומות סומנו כחסומות`); load();
+      }) }, 'ביצוע')]);
+    dlg.addEventListener('close', () => { closed = true; clearTimeout(timer); });
+    await poll();
   });
   const bulk = safe(async () => {
     const filter = { q: q.value, status: status.value, list: list.value };
@@ -827,6 +865,7 @@ async function subscribersPage() {
     h('div', { class: 'bar' }, h('h1', {}, 'נמענים'),
       can('subscribers.edit') ? h('button', { onclick: bulk }, 'פעולה על כל התוצאות') : null,
       isAdmin() ? h('button', { onclick: domainFixes }, 'תיקון דומיינים שגויים') : null,
+      isAdmin() ? h('button', { onclick: cleanup }, 'ניקוי כתובות פגומות') : null,
       can('subscribers.export') ? h('button', { onclick: () => { window.location = '/api/export?' + new URLSearchParams({ status: status.value, list: list.value }); } }, 'ייצוא ל-CSV') : null,
       can('subscribers.edit') ? h('button', { class: 'primary', onclick: () => edit(null) }, 'נמען חדש') : null),
     h('div', { class: 'row', style: 'margin-bottom:12px' }, h('div', { class: 'grow' }, q), h('div', {}, status), h('div', {}, list)),
