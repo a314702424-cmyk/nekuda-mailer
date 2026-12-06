@@ -10,6 +10,7 @@ import { checkEmail, extractLinks } from '../web/shared/check.js';
 import { campaignHtml, makeToken, personalize, prepareCampaign } from './track.js';
 import { campaignReport } from './report.js';
 import { findDomainFixes, applyDomainFixes, cleanDomain } from './domainfix.js';
+import { startScan, scanSummary, applyScan, KINDS } from './cleanup.js';
 import { BLOCK_RE, bounceKind } from './bounce.js';
 import { enqueueCampaign, sentToday, campaignAttachments, dailyExtra, dailyTotal, todayKey, sendDomains } from './worker.js';
 import { buildMessage, SmtpConnection, smtpOptions } from './mailer.js';
@@ -143,7 +144,8 @@ function previewHtml(db, c, subscriber) {
   return { html: personalize(h, { baseUrl, token, subscriber, isHtml: true, lists }), token, settings, baseUrl };
 }
 
-export function registerApi(router, { db, worker, version, restart = null }) {
+export function registerApi(router, { db, worker, version, restart = null, dns = undefined }) {
+  let cleanupJob = null;
   const api = (method, pattern, handler, opts = {}) => router.add(method, '/api' + pattern, handler, { auth: true, perm: permFor(method, pattern), ...opts });
 
   // ---------- מצב והתחברות ----------
@@ -495,6 +497,34 @@ export function registerApi(router, { db, worker, version, restart = null }) {
     const fixes = (Array.isArray(body.fixes) ? body.fixes : []).map((f) => ({ from: cleanDomain(f && f.from), to: cleanDomain(f && f.to) })).filter((f) => f.from && f.to && f.from !== f.to).slice(0, 200);
     need(fixes.length, 'לא נבחר דומיין לתיקון, או שהדומיין שהוקלד אינו תקין');
     json(res, { ok: true, ...applyDomainFixes(db, fixes, now()) });
+  });
+
+  // ניקוי כתובות פגומות: מבנה שגוי, דומיין שלא קיים או שלא מקבל דואר. מנהל מערכת בלבד
+  api('POST', '/subscribers/cleanup/scan', ({ res, user }) => {
+    need(user.role === 'admin', 'רק מנהל מערכת יכול לנקות את הרשימה', 403);
+    if (!cleanupJob || !cleanupJob.running) cleanupJob = startScan(db, dns ? { dns } : {});
+    json(res, scanSummary(cleanupJob));
+  });
+  api('GET', '/subscribers/cleanup', ({ res, user }) => {
+    need(user.role === 'admin', 'רק מנהל מערכת יכול לנקות את הרשימה', 403);
+    json(res, scanSummary(cleanupJob));
+  });
+  api('GET', '/subscribers/cleanup/export.csv', ({ res, user }) => {
+    need(user.role === 'admin', 'רק מנהל מערכת יכול לנקות את הרשימה', 403);
+    need(cleanupJob && !cleanupJob.running, 'קודם מריצים בדיקה ומחכים שתסתיים', 409);
+    const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const body = '\uFEFF' + [['email', 'status', 'problem', 'details'], ...cleanupJob.found.map((f) => [f.email, f.status, KINDS[f.kind], f.reason])].map((r) => r.map(cell).join(',')).join('\r\n');
+    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="bad-addresses.csv"', 'Cache-Control': 'no-store' });
+    res.end(body);
+  });
+  api('POST', '/subscribers/cleanup/apply', ({ req, res, body, user }) => {
+    need(user.role === 'admin', 'רק מנהל מערכת יכול לנקות את הרשימה', 403);
+    need(cleanupJob && !cleanupJob.running, 'קודם מריצים בדיקה ומחכים שתסתיים', 409);
+    const kinds = (Array.isArray(body.kinds) ? body.kinds : []).filter((k) => KINDS[k]);
+    need(kinds.length, 'לא נבחר סוג של כתובות פגומות');
+    const action = body.action === 'delete' ? 'delete' : 'block';
+    if (action === 'delete') guardDelete(user, req.headers['x-confirm-delete']);
+    json(res, { ok: true, action, affected: applyScan(db, cleanupJob, kinds, action) });
   });
 
   api('DELETE', '/subscribers/:id', ({ req, res, params, user }) => {
