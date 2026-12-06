@@ -175,3 +175,6 @@ pre.code{direction:ltr;text-align:left;background:#f4f6fa;border:1px solid var(-
 .fields > *:has(> .cc){grid-column:span 2;min-width:0}
 .fields .cc{display:flex;width:100%}
 .fields .cc .cc-code{flex:1 1 60px}
+
+/* גרסה 0.9.8 */
+.pill{display:inline-block;padding:3px 10px;border-radius:999px;background:#eef2fb;border:1px solid var(--line);font-size:13px}

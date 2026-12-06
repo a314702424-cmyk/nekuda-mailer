@@ -439,6 +439,7 @@ async function statsPage(id) {
       c.status === 'paused' ? act('המשך שליחה', 'resume', 'primary') : null,
       ['draft', 'scheduled', 'paused'].includes(c.status) ? h('a', { class: 'btn', href: `#/campaign/${id}` }, 'עריכה') : null,
       state.meta.pdf && can('campaigns.view') ? h('a', { class: 'btn', href: `/api/campaigns/${id}/pdf` }, 'הורד כ-PDF') : null,
+      h('a', { class: 'btn primary', href: `/api/campaigns/${id}/report.xlsx`, title: 'קובץ Excel עם כל הפילוחים: פתחו, לא פתחו, לחצו, הסירו, קפצו, נחסמו, לפי ספק דואר, לפי יום, קישורים ועוד' }, 'ייצוא דוח שליחה (Excel)'),
       h('button', { onclick: () => route() }, 'רענון')),
     h('p', { class: 'muted' }, [c.startedAt ? `התחיל: ${date(c.startedAt)}` : '', c.finishedAt ? `הסתיים: ${date(c.finishedAt)}` : '', c.scheduledAt ? `מתוזמן ל-${date(c.scheduledAt)}` : ''].filter(Boolean).join(' · ')),
     c.status === 'sent' && can('campaigns.edit') ? h('label', { class: 'inline-check', style: 'margin-bottom:12px' }, h('input', { type: 'checkbox', checked: c.public, onchange: safe(async (e) => {
@@ -540,6 +541,9 @@ async function queuePage() {
       h('div', { class: 'stat' }, h('b', {}, `${d.sendPerSecond}`), h('span', {}, 'הודעות בשנייה')),
       h('div', { class: 'stat' }, h('b', {}, fmt(d.campaigns.reduce((n, c) => n + c.pending, 0))), h('span', {}, 'ממתינים בסך הכול'))),
     d.dailyLimit && d.sentToday >= d.dailyLimit ? h('div', { class: 'notice' }, 'התקרה היומית מולאה. השליחה תמשיך מחר, או היום אם מוסיפים מנת שליחה.') : null,
+    (d.why || []).length ? h('div', { class: 'notice' }, h('b', {}, 'למה השליחה לא מתקדמת כרגע: '), h('ul', { style: 'margin:6px 0 0 0;padding-inline-start:20px' }, d.why.map((w) => h('li', {}, w)))) : null,
+    (d.pendingProviders || []).length ? h('div', { class: 'card' }, h('b', {}, 'הממתינים לפי דומיין (12 הגדולים)'),
+      h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;margin-top:8px' }, d.pendingProviders.map((p) => h('span', { class: 'pill ltr' }, `${p.domain}: ${fmt(p.n)}`)))) : null,
     can('campaigns.send') ? (() => {
       const active = (d.onlyDomains || []).length > 0;
       const box = h('input', { type: 'text', class: 'ltr', style: 'max-width:340px', placeholder: 'gmail.com, googlemail.com', value: (d.onlyDomains || []).join(', ') });
