@@ -427,6 +427,22 @@ async function statsPage(id) {
   const s = c.stats;
   const stat = (n, label, sub) => h('div', { class: 'stat' }, h('b', {}, n), h('span', {}, label), sub ? h('div', { class: 'muted num' }, sub) : null);
   const act = (label, path, cls = '') => h('button', { class: cls, onclick: safe(async () => { await api('POST', `/campaigns/${id}/${path}`, {}); route(); }) }, label);
+  const addLists = safe(async () => {
+    const all = await api('GET', '/lists');
+    const have = new Set(c.listIds || []);
+    const boxes = all.filter((l) => !have.has(l.id)).map((l) => ({ id: l.id, el: h('input', { type: 'checkbox' }), label: `${l.name} (${fmt(l.active)} פעילים)` }));
+    dialog('שליחת הגליון לרשימה נוספת', h('div', {},
+      h('p', { class: 'muted' }, 'הגליון יישלח גם לרשימות שתסמן. מי שכבר קיבל את הגליון, או כבר ממתין לו בתור, לא יקבל פעמיים. הנתונים של כל הרשימות נשארים יחד באותו גליון.'),
+      (c.listIds || []).length ? h('p', { class: 'small-note muted' }, 'רשימות שכבר בגליון: ' + all.filter((l) => have.has(l.id)).map((l) => l.name).join(', ')) : null,
+      boxes.length ? h('div', { class: 'checks' }, boxes.map((b) => h('label', {}, b.el, b.label))) : h('p', { class: 'notice' }, 'כל הרשימות הקיימות כבר משויכות לגליון הזה.')), (close) => [
+      h('button', { onclick: close }, 'ביטול'),
+      h('button', { class: 'primary', disabled: !boxes.length, onclick: safe(async () => {
+        const ids = boxes.filter((b) => b.el.checked).map((b) => b.id);
+        if (!ids.length) { toast('צריך לסמן לפחות רשימה אחת', true); return; }
+        const r = await api('POST', `/campaigns/${id}/add-lists`, { listIds: ids });
+        close(); toast(r.added ? `נוספו ${fmt(r.added)} נמענים חדשים לתור` + (r.paused ? '. הגליון מושהה: לוחצים "המשך שליחה"' : '') : 'לא נוספו נמענים: כולם כבר קיבלו את הגליון או ממתינים לו'); route();
+      }) }, 'הוספה ושליחה')]);
+  });
   const segment = (kind, label) => h('button', { class: 'small', onclick: safe(async () => {
     const name = window.prompt('שם הרשימה החדשה:', `${label} · ${c.subject}`.slice(0, 80));
     if (!name) return;
@@ -438,6 +454,7 @@ async function statsPage(id) {
       c.status === 'sending' ? act('השהיית השליחה', 'pause', 'danger') : null,
       c.status === 'paused' ? act('המשך שליחה', 'resume', 'primary') : null,
       ['draft', 'scheduled', 'paused'].includes(c.status) ? h('a', { class: 'btn', href: `#/campaign/${id}` }, 'עריכה') : null,
+      ['sending', 'paused', 'sent'].includes(c.status) && !c.auto && !c.imported && can('campaigns.send') ? h('button', { onclick: addLists }, 'שליחה לרשימה נוספת') : null,
       state.meta.pdf && can('campaigns.view') ? h('a', { class: 'btn', href: `/api/campaigns/${id}/pdf` }, 'הורד כ-PDF') : null,
       h('a', { class: 'btn primary', href: `/api/campaigns/${id}/report.xlsx`, title: 'קובץ Excel עם כל הפילוחים: פתחו, לא פתחו, לחצו, הסירו, קפצו, נחסמו, לפי ספק דואר, לפי יום, קישורים ועוד' }, 'ייצוא דוח שליחה (Excel)'),
       h('button', { onclick: () => route() }, 'רענון')),
