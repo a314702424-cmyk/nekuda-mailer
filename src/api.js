@@ -8,6 +8,7 @@ import { parseContacts, isEmail, csvCell } from './csv.js';
 import { defaultDesign, letterDesign, newsletterDesign, htmlToText } from '../web/shared/render.js';
 import { checkEmail, extractLinks } from '../web/shared/check.js';
 import { campaignHtml, makeToken, personalize, prepareCampaign } from './track.js';
+import { campaignReport } from './report.js';
 import { BLOCK_RE, bounceKind } from './bounce.js';
 import { enqueueCampaign, sentToday, campaignAttachments, dailyExtra, dailyTotal, todayKey, sendDomains } from './worker.js';
 import { buildMessage, SmtpConnection, smtpOptions } from './mailer.js';
@@ -287,6 +288,31 @@ export function registerApi(router, { db, worker, version, restart = null }) {
     json(res, { ok: true, dailyExtra: count, dailyLimit: base + count, sentToday: sentToday(db) });
   });
 
+  /** מסביר בעברית למה השליחה לא מתקדמת כרגע. רשימה ריקה = אין מה שמעכב. */
+  const queueReasons = () => {
+    const why = []; const settings = db.settings();
+    const sending = Number(db.get("SELECT COUNT(*) n FROM campaigns WHERE status='sending'").n);
+    const paused = Number(db.get("SELECT COUNT(*) n FROM campaigns WHERE status='paused'").n);
+    const pending = Number(db.get("SELECT COUNT(*) n FROM deliveries d JOIN campaigns c ON c.id=d.campaign_id WHERE d.status='pending' AND c.status='sending'").n);
+    if (!sending) { why.push(paused ? 'הגליון מושהה. כדי להמשיך לוחצים "המשך שליחה".' : 'אין כרגע גליון במצב שליחה.'); return why; }
+    if (!pending) return why;
+    if (worker && worker.state.paused) why.push(`הפסקת שליחה פעילה: ${worker.state.paused}`);
+    const limit = dailyTotal(settings); const today = sentToday(db);
+    if (limit > 0 && today >= limit) why.push(`התקרה היומית מולאה (${today} מתוך ${limit}). השליחה תמשיך מחר, או היום אם מוסיפים מנת שליחה.`);
+    const ds = sendDomains(settings);
+    if (ds.length) {
+      const match = Number(db.get(`SELECT COUNT(*) n FROM deliveries d JOIN subscribers s ON s.id=d.subscriber_id JOIN campaigns c ON c.id=d.campaign_id
+        WHERE d.status='pending' AND c.status='sending' AND (${ds.map(() => 'lower(s.email) LIKE ?').join(' OR ')})`, ...ds.map((d) => `%@${d}`)).n);
+      if (!match) why.push(`הסינון לספקים פעיל (${ds.join(', ')}) ולא נשארו ממתינים שמתאימים לו. ${pending} הממתינים הם בספקים אחרים, ויישלחו רק אחרי ביטול הסינון.`);
+    }
+    const ready = Number(db.get("SELECT COUNT(*) n FROM deliveries d JOIN campaigns c ON c.id=d.campaign_id WHERE d.status='pending' AND c.status='sending' AND d.next_try<=?", now()).n);
+    if (!ready) why.push('כל הממתינים נמצאים בהמתנה לניסיון חוזר אחרי שגיאה זמנית.');
+    if (worker && worker.state.lastError) why.push(`שגיאה אחרונה במנוע השליחה: ${worker.state.lastError}`);
+    if (worker && worker.state.lastTick && now() - worker.state.lastTick > 120) why.push('מנוע השליחה לא הגיב בשתי הדקות האחרונות. הפעלה מחדש של השרת (כפתור "עדכון המערכת") פותרת זאת בדרך כלל.');
+    if (!worker) why.push('מנוע השליחה לא פועל בשרת הזה.');
+    return why;
+  };
+
   api('GET', '/queue', ({ res }) => {
     json(res, {
       worker: worker ? worker.state : null,
@@ -297,6 +323,9 @@ export function registerApi(router, { db, worker, version, restart = null }) {
         return Number(db.get(`SELECT COUNT(*) n FROM deliveries d JOIN subscribers s ON s.id=d.subscriber_id JOIN campaigns c ON c.id=d.campaign_id
           WHERE d.status='pending' AND c.status IN ('sending','paused') AND (${ds.map(() => 'lower(s.email) LIKE ?').join(' OR ')})`, ...ds.map((d) => `%@${d}`)).n);
       })(),
+      pendingProviders: db.all(`SELECT lower(substr(s.email, instr(s.email,'@')+1)) dom, COUNT(*) n FROM deliveries d JOIN subscribers s ON s.id=d.subscriber_id JOIN campaigns c ON c.id=d.campaign_id
+        WHERE d.status='pending' AND c.status IN ('sending','paused') GROUP BY dom ORDER BY n DESC LIMIT 12`).map((r) => ({ domain: r.dom, n: Number(r.n) })),
+      why: queueReasons(),
       sendPerSecond: Number(db.setting('sendPerSecond')) || 0,
       campaigns: db.all(`SELECT c.id, c.subject, c.status, c.scheduled_at,
         (SELECT COUNT(*) FROM deliveries d WHERE d.campaign_id=c.id AND d.status='pending') pending,
@@ -966,6 +995,13 @@ export function registerApi(router, { db, worker, version, restart = null }) {
     const rows = db.all(`SELECT s.id, s.email, s.name, d.status, d.sent_at, d.opened_at, d.opens, d.clicked_at, d.clicks, d.error ${peopleSql(kind)}
       ORDER BY COALESCE(d.clicked_at, d.opened_at, d.sent_at, 0) DESC LIMIT 50 OFFSET ?`, c.id, (page - 1) * 50);
     json(res, { kind, total, page, size: 50, rows });
+  });
+  // דוח שליחה מלא: קובץ Excel עם כל הפילוחים
+  api('GET', '/campaigns/:id/report.xlsx', ({ res, params }) => {
+    const c = getCampaign(params.id);
+    const file = campaignReport(db, c);
+    res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="report-${c.id}-${new Date().toISOString().slice(0, 10)}.xlsx"`, 'Content-Length': file.length, 'Cache-Control': 'no-store' });
+    res.end(file);
   });
   api('GET', '/campaigns/:id/people.csv', ({ res, params, query }) => {
     const c = getCampaign(params.id);
