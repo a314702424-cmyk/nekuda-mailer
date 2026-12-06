@@ -1220,6 +1220,40 @@ try {
   }
   step('דוח Excel: תוצאות הסקר ומי בחר בכל תשובה');
 
+  // --- גרסה 0.9.11: תיקון שגיאות הקלדה בדומיינים ---
+  {
+    const l = (await ok('POST', '/api/lists', { name: 'דומיינים' })).id; const l2 = (await ok('POST', '/api/lists', { name: 'דומיינים 2' })).id;
+    await ok('POST', '/api/import', { text: 'dan@gmaii.com\nruth@gmai1.com\nDup@Gmaii.com\nnoa@gmial.com\nreal@mail.com\nmaybe@gmsail.com', listIds: [l] });
+    await ok('POST', '/api/import', { text: 'dup@gmail.com', listIds: [l2] });
+    const camp = await ok('POST', '/api/campaigns', { subject: 'דומיינים' });
+    await ok('PUT', `/api/campaigns/${camp.id}`, { subject: 'דומיינים', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: defaultDesign(), html: '', listIds: [l] });
+    await ok('POST', '/api/queue/domains', { domains: 'gmail.com' });
+    await ok('POST', `/api/campaigns/${camp.id}/send`, {});
+    await app.worker.tick();
+    const sid = (e) => app.db.get('SELECT id FROM subscribers WHERE email=?', e)?.id;
+    // דן כבר "קפץ" בגלל הדומיין השגוי
+    app.db.run("UPDATE subscribers SET status='bounced' WHERE id=?", sid('dan@gmaii.com'));
+    app.db.run("UPDATE deliveries SET status='bounced', error='550 5.1.2 bad domain' WHERE campaign_id=? AND subscriber_id=?", camp.id, sid('dan@gmaii.com'));
+    const found = (await ok('GET', '/api/subscribers/domain-fixes')).fixes;
+    const f = (d) => found.find((x) => x.from === d);
+    assert.ok(f('gmaii.com').count === 2 && f('gmaii.com').to === 'gmail.com' && f('gmaii.com').sure && f('gmai1.com').sure && f('gmial.com').sure);
+    assert.ok(!f('mail.com') && !f('gmail.com'), 'דומיין אמיתי לא מוצע לתיקון');
+    assert.ok(f('gmsail.com') && f('gmsail.com').to === 'gmail.com');
+    assert.equal((await call('POST', '/api/subscribers/domain-fixes', { fixes: [{ from: 'x', to: '!!' }] })).status, 400);
+    const r = await ok('POST', '/api/subscribers/domain-fixes', { fixes: [{ from: 'gmaii.com', to: 'gmail.com' }, { from: 'gmai1.com', to: 'gmail.com' }] });
+    assert.deepEqual([r.changed, r.merged, r.reactivated, r.requeued], [2, 1, 1, 1]);
+    assert.ok(sid('dan@gmail.com') && sid('ruth@gmail.com') && !sid('dan@gmaii.com') && !sid('Dup@Gmaii.com'));
+    assert.equal(app.db.get('SELECT status FROM subscribers WHERE email=?', 'dan@gmail.com').status, 'active');
+    assert.equal(Number(app.db.get('SELECT COUNT(*) n FROM subscriptions WHERE subscriber_id=?', sid('dup@gmail.com')).n), 2, 'הרשימות של הכפילות עברו לנמען הקיים');
+    const before = received.length;
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    assert.equal(received.length, before + 2, 'אחרי התיקון הכתובות נשלחות כ-Gmail');
+    assert.ok(received.slice(before).every((m) => /To: .*@gmail\.com/i.test(m.data)), 'נשלח לכתובת המתוקנת');
+    await ok('POST', '/api/queue/domains', { domains: '' });
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+  }
+  step('תיקון דומיינים שגויים: זיהוי, מיזוג כפילויות, החזרה לפעילות ולתור');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
