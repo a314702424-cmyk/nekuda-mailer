@@ -1148,6 +1148,43 @@ try {
   }
   step('דוח שליחה ב-Excel עם כל הפילוחים, והסבר למה השליחה לא מתקדמת');
 
+  // --- גרסה 0.9.9: שליחת גליון לרשימה נוספת ---
+  {
+    const a = (await ok('POST', '/api/lists', { name: 'רשימה א' })).id; const b = (await ok('POST', '/api/lists', { name: 'רשימה ב' })).id;
+    await ok('POST', '/api/import', { text: 'both@add.test\nonlya@add.test', listIds: [a] });
+    await ok('POST', '/api/import', { text: 'both@add.test\nonlyb1@add.test\nonlyb2@add.test', listIds: [b] });
+    const camp = await ok('POST', '/api/campaigns', { subject: 'רשימה נוספת' });
+    assert.equal((await call('POST', `/api/campaigns/${camp.id}/add-lists`, { listIds: [b] })).status, 409, 'בטיוטה בוחרים רשימות בעריכה');
+    await ok('PUT', `/api/campaigns/${camp.id}`, { subject: 'רשימה נוספת', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: defaultDesign(), html: '', listIds: [a] });
+    await ok('POST', `/api/campaigns/${camp.id}/send`, {});
+    let before = received.length;
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    assert.equal(received.length, before + 2);
+    assert.equal((await ok('GET', `/api/campaigns/${camp.id}`)).status, 'sent');
+    assert.equal((await call('POST', `/api/campaigns/${camp.id}/add-lists`, { listIds: [] })).status, 400);
+    const r = await ok('POST', `/api/campaigns/${camp.id}/add-lists`, { listIds: [b, 999999] });
+    assert.equal(r.added, 2, 'רק מי שלא קיבל מתווסף');
+    before = received.length;
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    assert.equal(received.length, before + 2, 'מי שנמצא בשתי הרשימות לא מקבל פעמיים');
+    const done = await ok('GET', `/api/campaigns/${camp.id}`);
+    assert.equal(done.status, 'sent'); assert.deepEqual(done.listIds.sort(), [a, b].sort());
+    const again = await ok('POST', `/api/campaigns/${camp.id}/add-lists`, { listIds: [b] });
+    assert.equal(again.added, 0);
+    assert.equal((await ok('GET', `/api/campaigns/${camp.id}`)).status, 'sent', 'בלי נמענים חדשים הגליון נשאר סגור');
+    // גליון מושהה נשאר מושהה
+    await ok('POST', '/api/import', { text: 'late@add.test', listIds: [a] });
+    const c2 = await ok('POST', '/api/campaigns', { subject: 'מושהה' });
+    await ok('PUT', `/api/campaigns/${c2.id}`, { subject: 'מושהה', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: defaultDesign(), html: '', listIds: [a] });
+    await ok('POST', `/api/campaigns/${c2.id}/send`, {}); await ok('POST', `/api/campaigns/${c2.id}/pause`, {});
+    const p = await ok('POST', `/api/campaigns/${c2.id}/add-lists`, { listIds: [b] });
+    assert.ok(p.paused && p.added === 2);
+    assert.equal((await ok('GET', `/api/campaigns/${c2.id}`)).status, 'paused');
+    await ok('POST', `/api/campaigns/${c2.id}/resume`, {});
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+  }
+  step('שליחת גליון לרשימה נוספת בלי כפילויות');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
