@@ -767,6 +767,24 @@ export function registerApi(router, { db, worker, version, restart = null }) {
     db.run('UPDATE campaigns SET status=?, scheduled_at=NULL, updated_at=? WHERE id=?', to, now(), c.id);
     json(res, { ok: true });
   };
+  // מוסיף רשימות תפוצה לגליון שכבר נשלח או נמצא בשליחה. מי שכבר נמצא בגליון (קיבל או ממתין) לא מקבל פעמיים
+  api('POST', '/campaigns/:id/add-lists', ({ res, params, body }) => {
+    const c = getCampaign(params.id);
+    need(!c.auto, 'הגליון הזה משמש אוטומציה ונשלח לבד למצטרפים חדשים', 409);
+    need(['sending', 'paused', 'sent'].includes(c.status), 'בגליון שעוד לא נשלח בוחרים את הרשימות במסך העריכה', 409);
+    const ids = [...new Set((Array.isArray(body.listIds) ? body.listIds : []).map(Number).filter((n) => n > 0))].filter((n) => db.get('SELECT 1 x FROM lists WHERE id=?', n));
+    need(ids.length, 'לא נבחרה רשימת תפוצה');
+    const before = Number(db.get('SELECT COUNT(*) n FROM deliveries WHERE campaign_id=?', c.id).n);
+    for (const l of ids) db.run('INSERT OR IGNORE INTO campaign_lists(campaign_id, list_id) VALUES(?,?)', c.id, l);
+    enqueueCampaign(db, c.id);
+    if (c.status === 'paused') db.run("UPDATE campaigns SET status='paused', updated_at=? WHERE id=?", now(), c.id);
+    const added = Number(db.get('SELECT COUNT(*) n FROM deliveries WHERE campaign_id=?', c.id).n) - before;
+    if (!added && c.status === 'sent' && !Number(db.get("SELECT COUNT(*) n FROM deliveries WHERE campaign_id=? AND status='pending'", c.id).n)) {
+      db.run("UPDATE campaigns SET status='sent', finished_at=?, updated_at=? WHERE id=?", c.finished_at || now(), now(), c.id);
+    }
+    json(res, { ok: true, added, paused: c.status === 'paused' });
+  });
+
   // מחזיר לתור את מי שלא קיבל רק בגלל חסימת השרת אצל הספק. לשימוש אחרי שהחסימה הוסרה
   api('POST', '/campaigns/:id/requeue-blocked', ({ res, params }) => {
     const c = db.get('SELECT id, status, auto FROM campaigns WHERE id=?', Number(params.id));
