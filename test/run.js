@@ -57,7 +57,14 @@ const decodeParts = (raw) => [...raw.matchAll(/Content-Transfer-Encoding: base64
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nm-test-'));
 const quiet = { info() {}, error: console.error };
-const app = createApp({ dataDir, startWorker: false, log: quiet });
+// DNS מדומה לבדיקות ניקוי הרשימה: בלי גישה לרשת
+const dnsErr = (code) => Object.assign(new Error(code), { code });
+const fakeDns = {
+  resolveMx: async (d) => { if (d.endsWith('.dead')) throw dnsErr('ENOTFOUND'); if (d === 'nomx.test' || d === 'aonly.test') throw dnsErr('ENODATA'); if (d === 'flaky.test') throw dnsErr('ESERVFAIL'); if (d === 'nullmx.test') return [{ exchange: '.', priority: 0 }]; return [{ exchange: 'mx.' + d, priority: 10 }]; },
+  resolve4: async (d) => { if (d === 'aonly.test') return ['192.0.2.1']; throw dnsErr('ENODATA'); },
+  resolve6: async () => { throw dnsErr('ENODATA'); },
+};
+const app = createApp({ dataDir, startWorker: false, log: quiet, dns: fakeDns });
 const smtpPort = await listen(smtp);
 const port = await listen(app.server);
 const base = `http://127.0.0.1:${port}`;
@@ -1253,6 +1260,42 @@ try {
     for (let i = 0; i < 3; i++) await app.worker.tick();
   }
   step('תיקון דומיינים שגויים: זיהוי, מיזוג כפילויות, החזרה לפעילות ולתור');
+
+  // --- גרסה 0.9.12: ניקוי כתובות פגומות ---
+  {
+    const { syntaxProblem } = await import('../src/cleanup.js');
+    assert.equal(syntaxProblem('ok.name+tag@example.co.il'), '');
+    for (const bad of ['a@b', 'x..y@gmail.com', '.x@gmail.com', 'x.@gmail.com', 'a b@gmail.com', 'info@.yhy.org.il', 'w@gmail.c0m', 'a@lahak.01g', 'gmail.com@0527.m.p1', 'אבג@gmail.com']) assert.ok(syntaxProblem(bad), bad);
+    const l = (await ok('POST', '/api/lists', { name: 'ניקוי' })).id;
+    await ok('POST', '/api/import', { text: 'good@clean.test\ngone1@nowhere.dead\ngone2@nowhere.dead\nnomx@nomx.test\nnull@nullmx.test\naonly@aonly.test\nflaky@flaky.test', listIds: [l] });
+    const now1 = Math.floor(Date.now() / 1000);
+    app.db.run("INSERT INTO subscribers(email, name, status, created_at) VALUES('broken..addr@gmail.com', '', 'active', ?)", now1);
+    const brokenId = app.db.get("SELECT id FROM subscribers WHERE email='broken..addr@gmail.com'").id;
+    app.db.run('INSERT INTO subscriptions(subscriber_id, list_id, created_at) VALUES(?,?,?)', brokenId, l, now1);
+    assert.equal((await call('GET', '/api/subscribers/cleanup/export.csv')).status, 409);
+    await ok('POST', '/api/subscribers/cleanup/scan', {});
+    let d; for (let i = 0; i < 100; i++) { d = await ok('GET', '/api/subscribers/cleanup'); if (!d.running) break; await new Promise((r) => setTimeout(r, 30)); }
+    assert.ok(!d.running && d.exists);
+    assert.ok(d.counts.invalid >= 1 && d.counts.nodomain >= 2 && d.counts.nomail >= 2, JSON.stringify(d.counts));
+    assert.ok(d.unknown >= 1, 'דומיין שהבדיקה שלו נכשלה לא נחשב פגום');
+    assert.ok(d.topDomains.some((t) => t.domain === 'nowhere.dead' && t.n === 2));
+    const csvRes = await fetch(`${base}/api/subscribers/cleanup/export.csv`, { headers: { cookie } });
+    const csvText = await csvRes.text();
+    assert.ok(csvText.includes('gone1@nowhere.dead') && csvText.includes('broken..addr@gmail.com') && !csvText.includes('good@clean.test') && !csvText.includes('aonly@aonly.test') && !csvText.includes('flaky@flaky.test'));
+    const st = (e) => app.db.get('SELECT status FROM subscribers WHERE email=?', e)?.status;
+    assert.equal((await call('POST', '/api/subscribers/cleanup/apply', { kinds: [], action: 'block' })).status, 400);
+    const b = await ok('POST', '/api/subscribers/cleanup/apply', { kinds: ['nomail'], action: 'block' });
+    assert.ok(b.affected >= 2 && st('nomx@nomx.test') === 'blocked' && st('null@nullmx.test') === 'blocked' && st('gone1@nowhere.dead') === 'active');
+    assert.ok((await call('POST', '/api/subscribers/cleanup/apply', { kinds: ['nodomain', 'invalid'], action: 'delete' })).status >= 400, 'מחיקה דורשת את משפט האישור');
+    assert.equal(st('gone1@nowhere.dead'), 'active');
+    const delRes = await fetch(`${base}/api/subscribers/cleanup/apply`, { method: 'POST', headers: { cookie, 'X-Requested-With': 'nm', 'Content-Type': 'application/json', 'X-Confirm-Delete': encodeURIComponent('מאושר למחיקה') }, body: JSON.stringify({ kinds: ['nodomain', 'invalid'], action: 'delete' }) });
+    assert.equal(delRes.status, 200);
+    const del = { body: await delRes.json() };
+    assert.ok(del.body.affected >= 3 && !st('gone1@nowhere.dead') && !st('gone2@nowhere.dead') && !st('broken..addr@gmail.com'));
+    assert.ok(st('good@clean.test') === 'active' && st('aonly@aonly.test') === 'active' && st('flaky@flaky.test') === 'active', 'כתובות תקינות לא נפגעות');
+    assert.equal(Number(app.db.get('SELECT COUNT(*) n FROM subscriptions WHERE subscriber_id=?', brokenId).n), 0);
+  }
+  step('ניקוי כתובות פגומות: מבנה שגוי, דומיין שלא קיים או שלא מקבל דואר');
 
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
