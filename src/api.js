@@ -9,6 +9,7 @@ import { defaultDesign, letterDesign, newsletterDesign, htmlToText } from '../we
 import { checkEmail, extractLinks } from '../web/shared/check.js';
 import { campaignHtml, makeToken, personalize, prepareCampaign } from './track.js';
 import { campaignReport } from './report.js';
+import { findDomainFixes, applyDomainFixes, cleanDomain } from './domainfix.js';
 import { BLOCK_RE, bounceKind } from './bounce.js';
 import { enqueueCampaign, sentToday, campaignAttachments, dailyExtra, dailyTotal, todayKey, sendDomains } from './worker.js';
 import { buildMessage, SmtpConnection, smtpOptions } from './mailer.js';
@@ -482,6 +483,18 @@ export function registerApi(router, { db, worker, version, restart = null }) {
         FROM deliveries d JOIN campaigns c ON c.id=d.campaign_id WHERE d.subscriber_id=? ORDER BY COALESCE(d.sent_at, 0) DESC, c.id DESC LIMIT 100`, id),
       bounces: db.all('SELECT type, detail, created_at FROM bounces WHERE subscriber_id=? ORDER BY id DESC LIMIT 30', id),
     });
+  });
+
+  // תיקון שגיאות הקלדה בדומיינים (gmaii.com, gmai1.com וכדומה). מנהל מערכת בלבד
+  api('GET', '/subscribers/domain-fixes', ({ res, user }) => {
+    need(user.role === 'admin', 'רק מנהל מערכת יכול לתקן דומיינים', 403);
+    json(res, { fixes: findDomainFixes(db) });
+  });
+  api('POST', '/subscribers/domain-fixes', ({ res, body, user }) => {
+    need(user.role === 'admin', 'רק מנהל מערכת יכול לתקן דומיינים', 403);
+    const fixes = (Array.isArray(body.fixes) ? body.fixes : []).map((f) => ({ from: cleanDomain(f && f.from), to: cleanDomain(f && f.to) })).filter((f) => f.from && f.to && f.from !== f.to).slice(0, 200);
+    need(fixes.length, 'לא נבחר דומיין לתיקון, או שהדומיין שהוקלד אינו תקין');
+    json(res, { ok: true, ...applyDomainFixes(db, fixes, now()) });
   });
 
   api('DELETE', '/subscribers/:id', ({ req, res, params, user }) => {
