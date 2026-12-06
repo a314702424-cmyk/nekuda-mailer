@@ -1118,7 +1118,7 @@ try {
     const book = unzip(Buffer.from(await raw.arrayBuffer()));
     const names = [...book['xl/workbook.xml'].matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1]);
     assert.deepEqual(names.slice(0, 5), ['סיכום', 'כל הנמענים', 'פתחו', 'לא פתחו', 'לחצו']);
-    assert.ok(names.includes('נחסמו אצל הספק') && names.includes('לפי ספק דואר') && names.includes('לפי יום') && names.includes('מי לחץ על מה') && names.length === 20);
+    assert.ok(names.includes('נחסמו אצל הספק') && names.includes('לפי ספק דואר') && names.includes('לפי יום') && names.includes('מי לחץ על מה') && names.length === 24);
     const sheetOf = (n) => book[`xl/worksheets/sheet${names.indexOf(n) + 1}.xml`];
     const rowsIn = (n) => (sheetOf(n).match(/<row /g) || []).length - 1;
     assert.equal(rowsIn('כל הנמענים'), 4);
@@ -1184,6 +1184,41 @@ try {
     for (let i = 0; i < 3; i++) await app.worker.tick();
   }
   step('שליחת גליון לרשימה נוספת בלי כפילויות');
+
+  // --- גרסה 0.9.10: תוצאות סקר בדוח ה-Excel ---
+  {
+    const zlib = await import('node:zlib');
+    const unzip = (buf) => { const out = {}; const p = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06])); const n = buf.readUInt16LE(p + 10); let cd = buf.readUInt32LE(p + 16);
+      for (let i = 0; i < n; i++) { const size = buf.readUInt32LE(cd + 20), nl = buf.readUInt16LE(cd + 28), el = buf.readUInt16LE(cd + 30), cl = buf.readUInt16LE(cd + 32), off = buf.readUInt32LE(cd + 42);
+        const name = buf.toString('utf8', cd + 46, cd + 46 + nl); const start = off + 30 + buf.readUInt16LE(off + 26) + buf.readUInt16LE(off + 28);
+        out[name] = zlib.inflateRawSync(buf.subarray(start, start + size)).toString('utf8'); cd += 46 + nl + el + cl; }
+      return out; };
+    const l = (await ok('POST', '/api/lists', { name: 'סקר' })).id;
+    await ok('POST', '/api/import', { text: 'v1@poll.test\nv2@poll.test\nv3@poll.test', listIds: [l] });
+    const design = defaultDesign();
+    design.blocks.push({ type: 'poll', pid: 'p1', question: 'איזה ספר תרצו?', options: ['ספורנו', 'רש"י', 'רמב"ן'] });
+    const camp = await ok('POST', '/api/campaigns', { subject: 'עם סקר' });
+    await ok('PUT', `/api/campaigns/${camp.id}`, { subject: 'עם סקר', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design, html: '', listIds: [l] });
+    await ok('POST', `/api/campaigns/${camp.id}/send`, {});
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    const sid = (e) => app.db.get('SELECT id FROM subscribers WHERE email=?', e).id;
+    const pid = JSON.parse(app.db.get('SELECT design FROM campaigns WHERE id=?', camp.id).design).blocks.find((b) => b.type === 'poll').pid;
+    app.db.run('INSERT INTO poll_votes(campaign_id, poll, subscriber_id, answer, created_at) VALUES(?,?,?,?,?)', camp.id, pid, sid('v1@poll.test'), 0, 1796300000);
+    app.db.run('INSERT INTO poll_votes(campaign_id, poll, subscriber_id, answer, created_at) VALUES(?,?,?,?,?)', camp.id, pid, sid('v2@poll.test'), 2, 1796300500);
+    app.db.run('UPDATE deliveries SET opened_at=1796290000, opens=1 WHERE campaign_id=?', camp.id);
+    const raw = await fetch(`${base}/api/campaigns/${camp.id}/report.xlsx`, { headers: { cookie } });
+    const book = unzip(Buffer.from(await raw.arrayBuffer()));
+    const names = [...book['xl/workbook.xml'].matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1]);
+    const sheetOf = (n) => book[`xl/worksheets/sheet${names.indexOf(n) + 1}.xml`];
+    const rowsIn = (n) => (sheetOf(n).match(/<row /g) || []).length - 1;
+    assert.ok(['תוצאות הסקר', 'מי ענה מה בסקר', 'ענו על הסקר', 'פתחו ולא ענו על הסקר'].every((n) => names.includes(n)) && names.length === 24);
+    const res = sheetOf('תוצאות הסקר');
+    assert.ok(res.includes('איזה ספר תרצו?') && res.includes('ספורנו') && res.includes('רמב&quot;ן') === false && res.includes('רמב"ן') && res.includes('סך המצביעים'));
+    assert.equal(rowsIn('מי ענה מה בסקר'), 2); assert.ok(sheetOf('מי ענה מה בסקר').includes('v2@poll.test') && sheetOf('מי ענה מה בסקר').includes('רמב"ן'));
+    assert.equal(rowsIn('ענו על הסקר'), 2); assert.equal(rowsIn('פתחו ולא ענו על הסקר'), 1);
+    assert.ok(sheetOf('כל הנמענים').includes('איזה ספר תרצו?: ספורנו') && sheetOf('סיכום').includes('ענו על סקר'));
+  }
+  step('דוח Excel: תוצאות הסקר ומי בחר בכל תשובה');
 
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
