@@ -13,14 +13,14 @@ import { Worker } from './src/worker.js';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 
-export function createApp({ dataDir, startWorker = true, log = console, restart = null } = {}) {
+export function createApp({ dataDir, startWorker = true, log = console, restart = null, dns = undefined } = {}) {
   const db = openDb(dataDir);
   // נמענים שסומנו בטעות כ"קפצו" בגלל חסימת השרת אצל ספק חוזרים להיות פעילים
   try { const n = repairBlocked(db); if (n) log.info(`[bounce] ${n} נמענים שוחזרו: נדחו בגלל חסימת השרת ולא בגלל כתובת שגויה`); } catch (e) { log.error('[bounce]', e.message); }
   const worker = new Worker(db, log);
   const router = new Router();
   const webDir = path.join(ROOT, 'web');
-  registerApi(router, { db, worker, version: VERSION, restart });
+  registerApi(router, { db, worker, version: VERSION, restart, dns });
   registerPublic(router, { db });
 
   const server = http.createServer(async (req, res) => {
