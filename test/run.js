@@ -1095,6 +1095,59 @@ try {
   }
   step('שליחה רק לדומיינים מסוימים: השאר מחכים בתור עד ביטול הסינון');
 
+  // --- גרסה 0.9.8: דוח שליחה ב-Excel, והסבר למה השליחה לא מתקדמת ---
+  {
+    const zlib = await import('node:zlib');
+    const { buildXlsx } = await import('../src/xlsx.js');
+    const unzip = (buf) => { const out = {}; let p = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06])); const n = buf.readUInt16LE(p + 10); let cd = buf.readUInt32LE(p + 16);
+      for (let i = 0; i < n; i++) { const size = buf.readUInt32LE(cd + 20), nl = buf.readUInt16LE(cd + 28), el = buf.readUInt16LE(cd + 30), cl = buf.readUInt16LE(cd + 32), off = buf.readUInt32LE(cd + 42);
+        const name = buf.toString('utf8', cd + 46, cd + 46 + nl); const start = off + 30 + buf.readUInt16LE(off + 26) + buf.readUInt16LE(off + 28);
+        const data = zlib.inflateRawSync(buf.subarray(start, start + size)); assert.equal(zlib.crc32(data) >>> 0, buf.readUInt32LE(cd + 16), 'סכום ביקורת'); out[name] = data.toString('utf8'); cd += 46 + nl + el + cl; }
+      return out; };
+    const tiny = unzip(buildXlsx([{ name: 'א/ב', rows: [['כותרת'], ['a & <b>', 5]] }, { name: 'א ב', rows: [['x']] }]));
+    assert.ok(tiny['xl/workbook.xml'].includes('name="א ב"') && tiny['xl/workbook.xml'].includes('name="א ב 2"'), 'שמות גליונות חוקיים וייחודיים');
+    assert.ok(tiny['xl/worksheets/sheet1.xml'].includes('a &amp; &lt;b&gt;') && tiny['xl/worksheets/sheet1.xml'].includes('<v>5</v>') && tiny['xl/worksheets/sheet1.xml'].includes('rightToLeft="1"'));
+    // דוח על הגליון מבדיקת החסימות: שני נמעני Microsoft שקיבלו בסוף, אחד שלא קיים ואחד רגיל
+    const camp = app.db.get("SELECT id FROM campaigns WHERE subject='חסימה'");
+    const sid = app.db.get("SELECT id FROM subscribers WHERE email='ok@x.test'").id;
+    app.db.run('UPDATE deliveries SET opened_at=?, opens=3, clicked_at=?, clicks=1, unsubscribed_at=? WHERE campaign_id=? AND subscriber_id=?', 1796300000, 1796300100, 1796300200, camp.id, sid);
+    const res = await call('GET', `/api/campaigns/${camp.id}/report.xlsx`);
+    assert.equal(res.status, 200);
+    const raw = await fetch(`${base}/api/campaigns/${camp.id}/report.xlsx`, { headers: { cookie } });
+    assert.match(raw.headers.get('content-type'), /spreadsheetml/);
+    const book = unzip(Buffer.from(await raw.arrayBuffer()));
+    const names = [...book['xl/workbook.xml'].matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(names.slice(0, 5), ['סיכום', 'כל הנמענים', 'פתחו', 'לא פתחו', 'לחצו']);
+    assert.ok(names.includes('נחסמו אצל הספק') && names.includes('לפי ספק דואר') && names.includes('לפי יום') && names.includes('מי לחץ על מה') && names.length === 20);
+    const sheetOf = (n) => book[`xl/worksheets/sheet${names.indexOf(n) + 1}.xml`];
+    const rowsIn = (n) => (sheetOf(n).match(/<row /g) || []).length - 1;
+    assert.equal(rowsIn('כל הנמענים'), 4);
+    assert.equal(rowsIn('פתחו'), 1); assert.ok(sheetOf('פתחו').includes('ok@x.test'));
+    assert.equal(rowsIn('הסירו את עצמם'), 1);
+    assert.equal(rowsIn('קפצו - כתובת לא קיימת'), 1); assert.ok(sheetOf('קפצו - כתובת לא קיימת').includes('gone@x.test'));
+    assert.equal(rowsIn('לא פתחו'), 2, 'מי שקיבל ולא פתח');
+    assert.ok(sheetOf('סיכום').includes('סך הנמענים בגליון') && sheetOf('לפי ספק דואר').includes('Microsoft (Outlook, Hotmail, Live)'));
+    // הסבר למה השליחה לא מתקדמת
+    const l = (await ok('POST', '/api/lists', { name: 'הסבר' })).id;
+    await ok('POST', '/api/import', { text: 'why1@hotmail.com\nwhy2@walla.co.il', listIds: [l] });
+    const c2 = await ok('POST', '/api/campaigns', { subject: 'הסבר' });
+    await ok('PUT', `/api/campaigns/${c2.id}`, { subject: 'הסבר', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: defaultDesign(), html: '', listIds: [l] });
+    await ok('POST', '/api/queue/domains', { domains: 'gmail.com' });
+    await ok('POST', `/api/campaigns/${c2.id}/send`, {});
+    await app.worker.tick();
+    let q = await ok('GET', '/api/queue');
+    assert.ok(q.why.some((w) => w.includes('הסינון לספקים פעיל') && w.includes('2 הממתינים')), 'מוסבר שהסינון עוצר את השליחה');
+    assert.deepEqual(q.pendingProviders.map((p) => p.domain).sort(), ['hotmail.com', 'walla.co.il']);
+    await ok('POST', '/api/queue/domains', { domains: '' });
+    await ok('POST', `/api/campaigns/${c2.id}/pause`, {});
+    q = await ok('GET', '/api/queue');
+    assert.ok(q.why.some((w) => w.includes('מושהה')));
+    await ok('POST', `/api/campaigns/${c2.id}/resume`, {});
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    assert.deepEqual((await ok('GET', '/api/queue')).why.filter((w) => !w.includes('אין כרגע גליון')), []);
+  }
+  step('דוח שליחה ב-Excel עם כל הפילוחים, והסבר למה השליחה לא מתקדמת');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
