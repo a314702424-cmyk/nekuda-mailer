@@ -456,7 +456,8 @@ async function statsPage(id) {
       ['draft', 'scheduled', 'paused'].includes(c.status) ? h('a', { class: 'btn', href: `#/campaign/${id}` }, 'עריכה') : null,
       ['sending', 'paused', 'sent'].includes(c.status) && !c.auto && !c.imported && can('campaigns.send') ? h('button', { onclick: addLists }, 'שליחה לרשימה נוספת') : null,
       state.meta.pdf && can('campaigns.view') ? h('a', { class: 'btn', href: `/api/campaigns/${id}/pdf` }, 'הורד כ-PDF') : null,
-      h('a', { class: 'btn primary', href: `/api/campaigns/${id}/report.xlsx`, title: 'קובץ Excel עם כל הפילוחים: פתחו, לא פתחו, לחצו, הסירו, קפצו, נחסמו, לפי ספק דואר, לפי יום, קישורים ועוד' }, 'ייצוא דוח שליחה (Excel)'),
+      (d.polls || []).length ? h('a', { class: 'btn', href: `/api/campaigns/${id}/polls.xlsx`, title: 'קובץ Excel עם תוצאות הסקר ומי בחר בכל תשובה' }, 'ייצוא תוצאות הסקר') : null,
+      !can('stats.export') ? null : h('a', { class: 'btn primary', href: `/api/campaigns/${id}/report.xlsx`, title: 'קובץ Excel עם כל הפילוחים: פתחו, לא פתחו, לחצו, הסירו, קפצו, נחסמו, לפי ספק דואר, לפי יום, קישורים ועוד' }, 'ייצוא דוח שליחה (Excel)'),
       h('button', { onclick: () => route() }, 'רענון')),
     h('p', { class: 'muted' }, [c.startedAt ? `התחיל: ${date(c.startedAt)}` : '', c.finishedAt ? `הסתיים: ${date(c.finishedAt)}` : '', c.scheduledAt ? `מתוזמן ל-${date(c.scheduledAt)}` : ''].filter(Boolean).join(' · ')),
     c.status === 'sent' && can('campaigns.edit') ? h('label', { class: 'inline-check', style: 'margin-bottom:12px' }, h('input', { type: 'checkbox', checked: c.public, onchange: safe(async (e) => {
@@ -534,7 +535,7 @@ function peopleCard(id) {
     const pages = Math.max(1, Math.ceil(d.total / d.size));
     out.replaceChildren(
       h('div', { class: 'row', style: 'margin-bottom:8px' }, h('span', { class: 'muted grow' }, `${fmt(d.total)} נמענים`),
-        d.total ? h('a', { class: 'btn small', href: `/api/campaigns/${id}/people.csv?kind=${kind}` }, 'ייצוא הרשימה ל-CSV') : null),
+        d.total && can('stats.export') ? h('a', { class: 'btn small', href: `/api/campaigns/${id}/people.csv?kind=${kind}` }, 'ייצוא הרשימה ל-CSV') : null),
       d.rows.length ? h('div', { class: 'scroll' }, h('table', { class: 'data' },
         h('tr', {}, ['כתובת מייל', 'שם', 'נשלח', 'נפתח', 'פתיחות', 'לחיצות', 'שגיאה'].map((t) => h('th', {}, t))),
         d.rows.map((r) => h('tr', {}, h('td', { class: 'ltr' }, r.email), h('td', {}, r.name), h('td', { class: 'num' }, date(r.sent_at)), h('td', { class: 'num' }, date(r.opened_at)),
