@@ -1297,6 +1297,30 @@ try {
   }
   step('ניקוי כתובות פגומות: מבנה שגוי, דומיין שלא קיים או שלא מקבל דואר');
 
+  // --- גרסה 0.9.13: הרשאת ייצוא נפרדת, וייצוא תוצאות סקר בלבד ---
+  {
+    const camp = app.db.get("SELECT id FROM campaigns WHERE subject='עם סקר'");
+    const viewer = (await ok('POST', '/api/users', { username: 'viewer13', password: 'viewer-pass-123', role: 'user', perms: ['campaigns.view', 'stats.view'] })).id;
+    const adminCookie = cookie;
+    await ok('POST', '/api/login', { username: 'viewer13', password: 'viewer-pass-123' });
+    assert.equal((await call('GET', `/api/campaigns/${camp.id}/stats`)).status, 200, 'צפייה בנתונים מותרת');
+    assert.equal((await call('GET', `/api/campaigns/${camp.id}/people?kind=opened`)).status, 200);
+    assert.equal((await call('GET', `/api/campaigns/${camp.id}/report.xlsx`)).status, 403, 'בלי הרשאת ייצוא אין דוח מלא');
+    assert.equal((await call('GET', `/api/campaigns/${camp.id}/people.csv?kind=opened`)).status, 403, 'בלי הרשאת ייצוא אין ייצוא רשימות');
+    const raw = await fetch(`${base}/api/campaigns/${camp.id}/polls.xlsx`, { headers: { cookie } });
+    assert.equal(raw.status, 200);
+    const buf = Buffer.from(await raw.arrayBuffer()); const text = buf.toString('latin1');
+    assert.equal((text.match(/xl\/worksheets\/sheet\d+\.xml/g) || []).length, 4, 'שני גליונות בלבד (כל שם מופיע פעמיים בארכיון)');
+    cookie = adminCookie;
+    await ok('PUT', `/api/users/${viewer}`, { username: 'viewer13', role: 'user', active: true, perms: ['campaigns.view', 'stats.view', 'stats.export'] });
+    await ok('POST', '/api/login', { username: 'viewer13', password: 'viewer-pass-123' });
+    assert.equal((await call('GET', `/api/campaigns/${camp.id}/report.xlsx`)).status, 200);
+    assert.equal((await call('GET', `/api/campaigns/${camp.id}/people.csv?kind=opened`)).status, 200);
+    cookie = adminCookie;
+    assert.equal((await call('GET', `/api/campaigns/${camp.id}/report.xlsx`)).status, 200, 'מנהל מערכת תמיד רשאי');
+  }
+  step('הרשאת ייצוא נפרדת: צופה מקבל רק את תוצאות הסקר');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
