@@ -19,7 +19,8 @@ const provider = (d) => (/^(gmail|googlemail)\.com$/.test(d) ? 'Gmail' : /^(hotm
 const HEAD = ['אימייל', 'שם', 'דומיין', 'ספק דואר', 'מצב המשלוח', 'נשלח בתאריך', 'פתח', 'פתיחה ראשונה', 'מספר פתיחות', 'לחץ', 'לחיצה ראשונה', 'מספר לחיצות', 'הסיר את עצמו', 'מועד ההסרה', 'דיווח כספאם', 'סוג הקפיצה', 'פירוט השגיאה', 'ניסיונות שליחה', 'גרסת נושא', 'מצב נוכחי ברשימה', 'תשובות בסקר'];
 const WIDTHS = [32, 20, 22, 24, 14, 17, 7, 17, 12, 7, 17, 12, 12, 17, 12, 30, 60, 12, 10, 16, 50];
 
-export function campaignReport(db, c) {
+/** only: רשימת שמות גליונות להגבלת הדוח (למשל רק תוצאות הסקר). בלי הפרמטר מתקבל הדוח המלא. */
+export function campaignReport(db, c, only = null) {
   const complaints = new Set(db.all("SELECT subscriber_id sid FROM bounces WHERE type='complaint' AND (campaign_id=? OR campaign_id IS NULL)", c.id).map((r) => r.sid));
   const raw = db.all(`SELECT s.id sid, s.email, s.name, s.status sub_status, d.status, d.tries, d.error, d.sent_at, d.opened_at, d.opens, d.clicked_at, d.clicks, d.unsubscribed_at, d.variant
     FROM deliveries d JOIN subscribers s ON s.id=d.subscriber_id WHERE d.campaign_id=? ORDER BY s.email`, c.id);
@@ -97,7 +98,7 @@ export function campaignReport(db, c) {
   const voteRows = [['אימייל', 'שם', 'ספק דואר', 'שאלה', 'התשובה שנבחרה', 'מועד ההצבעה'], ...votes.map((v) => [v.email, v.name || '', provider(domainOf(v.email)), questionText(v), answerText(v), when(v.created_at)])];
   const votedIds = new Set(votes.map((v) => v.sid));
 
-  return buildXlsx([
+  const sheets = [
     { name: 'סיכום', rows: summary, widths: [38, 40, 10], bold: [0, 8, 13, 21, 24] },
     sheet('כל הנמענים', () => true),
     sheet('פתחו', (p) => p.opened_at),
@@ -122,5 +123,9 @@ export function campaignReport(db, c) {
     sheet('ענו על הסקר', (p) => votedIds.has(p.sid)),
     sheet('פתחו ולא ענו על הסקר', (p) => p.opened_at && !votedIds.has(p.sid)),
     { name: 'מי לחץ על מה', widths: [32, 20, 80], rows: [['אימייל', 'שם', 'קישור'], ...clicks.map((r) => [r.email, r.name || '', r.url])] },
-  ]);
+  ];
+  return buildXlsx(only ? sheets.filter((sh) => only.includes(sh.name)) : sheets);
 }
+
+/** דוח מצומצם: תוצאות הסקר ומי בחר בכל תשובה, בלי שאר נתוני השליחה. */
+export const pollReport = (db, c) => campaignReport(db, c, ['תוצאות הסקר', 'מי ענה מה בסקר']);

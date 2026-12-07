@@ -8,7 +8,7 @@ import { parseContacts, isEmail, csvCell } from './csv.js';
 import { defaultDesign, letterDesign, newsletterDesign, htmlToText } from '../web/shared/render.js';
 import { checkEmail, extractLinks } from '../web/shared/check.js';
 import { campaignHtml, makeToken, personalize, prepareCampaign } from './track.js';
-import { campaignReport } from './report.js';
+import { campaignReport, pollReport } from './report.js';
 import { findDomainFixes, applyDomainFixes, cleanDomain } from './domainfix.js';
 import { startScan, scanSummary, applyScan, KINDS } from './cleanup.js';
 import { BLOCK_RE, bounceKind } from './bounce.js';
@@ -1056,6 +1056,13 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
     const rows = db.all(`SELECT s.id, s.email, s.name, d.status, d.sent_at, d.opened_at, d.opens, d.clicked_at, d.clicks, d.error ${peopleSql(kind)}
       ORDER BY COALESCE(d.clicked_at, d.opened_at, d.sent_at, 0) DESC LIMIT 50 OFFSET ?`, c.id, (page - 1) * 50);
     json(res, { kind, total, page, size: 50, rows });
+  });
+  // תוצאות הסקר בלבד: זמין לכל מי שמורשה לצפות בנתוני שליחה, גם בלי הרשאת ייצוא
+  api('GET', '/campaigns/:id/polls.xlsx', ({ res, params }) => {
+    const c = getCampaign(params.id);
+    const file = pollReport(db, c);
+    res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="poll-${c.id}-${new Date().toISOString().slice(0, 10)}.xlsx"`, 'Content-Length': file.length, 'Cache-Control': 'no-store' });
+    res.end(file);
   });
   // דוח שליחה מלא: קובץ Excel עם כל הפילוחים
   api('GET', '/campaigns/:id/report.xlsx', ({ res, params }) => {
