@@ -537,6 +537,39 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
     json(res, { ok: true });
   });
 
+  // ייבוא כתובות להסרה: הופך נמענים קיימים ללא פעילים, או מוציא אותם מרשימות מסוימות בלבד
+  api('POST', '/import/remove', ({ res, body }) => {
+    const { rows, invalid } = parseContacts(body.text);
+    need(rows.length, invalid ? 'לא נמצאה אף כתובת תקינה' : 'לא התקבל תוכן לייבוא');
+    const mode = body.mode === 'lists' ? 'lists' : 'deactivate';
+    const lists = [...new Set((Array.isArray(body.listIds) ? body.listIds : []).map(Number).filter((n) => n > 0))];
+    need(mode !== 'lists' || lists.length, 'כדי להוציא מרשימות צריך לסמן לפחות רשימה אחת');
+    const addMissing = mode === 'deactivate' && !!body.addMissing;
+    const t = now();
+    const out = { total: rows.length, invalid, found: 0, changed: 0, already: 0, notFound: 0, added: 0, fromLists: 0, missing: [] };
+    db.tx(() => {
+      for (const r of rows) {
+        const row = db.get('SELECT id, status FROM subscribers WHERE email=?', r.email);
+        if (!row) {
+          out.notFound++; if (out.missing.length < 30) out.missing.push(r.email);
+          if (addMissing) { db.run("INSERT INTO subscribers(email, name, status, source, created_at, unsubscribed_at) VALUES(?,?,'unsubscribed',?,?,?)", r.email, r.name || '', 'רשימת הסרה', t, t); out.added++; }
+          continue;
+        }
+        out.found++;
+        if (mode === 'lists') {
+          for (const l of lists) out.fromLists += Number(db.run('DELETE FROM subscriptions WHERE subscriber_id=? AND list_id=?', row.id, l).changes) || 0;
+          continue;
+        }
+        if (row.status === 'active' || row.status === 'pending') {
+          db.run("UPDATE subscribers SET status='unsubscribed', unsubscribed_at=COALESCE(unsubscribed_at, ?) WHERE id=?", t, row.id);
+          db.run("UPDATE deliveries SET status='skipped' WHERE subscriber_id=? AND status='pending'", row.id);
+          out.changed++;
+        } else out.already++;
+      }
+    });
+    json(res, { ok: true, mode, ...out });
+  }, { bodyLimit: 80 * 1024 * 1024 });
+
   api('POST', '/import', ({ res, body }) => {
     const { rows, invalid } = parseContacts(body.text);
     need(rows.length, invalid ? 'לא נמצאה אף כתובת תקינה' : 'לא התקבל תוכן לייבוא');
