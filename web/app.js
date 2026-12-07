@@ -927,6 +927,31 @@ async function importPage() {
       await loadLists();
     } finally { go.disabled = false; }
   }) }, 'ייבוא');
+  // ייבוא כתובות להסרה
+  const rmArea = h('textarea', { class: 'ltr', placeholder: 'name@example.com\nother@example.com' });
+  let rmText = null; const rmInfo = h('span', { class: 'muted' });
+  const rmFile = h('input', { type: 'file', accept: '.csv,.txt,text/csv,text/plain', onchange: async () => { const f = rmFile.files[0]; if (!f) return; rmText = await f.text(); rmInfo.textContent = `${f.name}, ${fmt(rmText.split('\n').length)} שורות`; } });
+  const rmMode = h('select', {}, h('option', { value: 'deactivate' }, 'להפוך ללא פעילים בכל המערכת (לא יקבלו שום גליון)'), h('option', { value: 'lists' }, 'להוציא רק מהרשימות שאסמן (נשארים פעילים בשאר)'));
+  const rmLists = listChecks(); const rmListsBox = h('div', { style: 'display:none' }, h('label', {}, 'להוציא מהרשימות'), rmLists);
+  const rmMissing = h('input', { type: 'checkbox' }); const rmMissingBox = h('label', { class: 'check' }, rmMissing, 'כתובות שלא קיימות במערכת: לשמור אותן כחסומות מראש, כך שגם ייבוא עתידי לא יפעיל אותן');
+  rmMode.onchange = () => { const lists = rmMode.value === 'lists'; rmListsBox.style.display = lists ? '' : 'none'; rmMissingBox.style.display = lists ? 'none' : ''; };
+  const rmResult = h('div');
+  const rmGo = h('button', { class: 'danger', onclick: safe(async () => {
+    const textIn = rmText ?? rmArea.value;
+    if (!String(textIn).trim()) { toast('קודם מעלים קובץ או מדביקים כתובות', true); return; }
+    if (!window.confirm(rmMode.value === 'lists' ? 'להוציא את הכתובות מהרשימות שסומנו?' : 'להפוך את הכתובות שבקובץ ללא פעילות? הן לא יקבלו יותר גליונות. אפשר להחזיר נמען לפעיל ידנית במסך הנמענים.')) return;
+    rmGo.disabled = true;
+    try {
+      const r = await api('POST', '/import/remove', { text: textIn, mode: rmMode.value, listIds: rmLists.values(), addMissing: rmMissing.checked });
+      const lines = r.mode === 'lists'
+        ? [`${fmt(r.found)} כתובות נמצאו במערכת, והוסרו ${fmt(r.fromLists)} שיוכים לרשימות.`]
+        : [`${fmt(r.changed)} נמענים הפכו ללא פעילים.`, `${fmt(r.already)} כבר היו לא פעילים (הוסרו, קפצו או חסומים).`];
+      lines.push(`${fmt(r.notFound)} כתובות לא נמצאו במערכת` + (r.added ? `, ו-${fmt(r.added)} מהן נשמרו כחסומות מראש.` : '.'), `${fmt(r.invalid)} שורות לא תקינות דולגו.`);
+      rmResult.replaceChildren(h('div', { class: 'notice good' }, lines.map((l) => h('div', {}, l))),
+        r.missing.length ? h('p', { class: 'muted small-note ltr' }, 'לא נמצאו: ' + r.missing.join(' · ') + (r.notFound > r.missing.length ? ' …' : '')) : null);
+      await loadLists();
+    } finally { rmGo.disabled = false; }
+  }) }, 'ביצוע ההסרה');
   shell([
     h('h1', {}, 'ייבוא נמענים'),
     h('div', { class: 'card' },
@@ -936,6 +961,12 @@ async function importPage() {
       h('label', {}, 'לצרף לרשימות'), lists,
       h('div', { style: 'margin-top:16px' }, go)),
     result,
+    can('subscribers.edit') ? h('div', { class: 'card' }, h('h2', {}, 'ייבוא כתובות להסרה'),
+      h('p', { class: 'muted' }, 'מעלים קובץ או מדביקים רשימת כתובות, אחת בכל שורה. הנמענים האלה יהפכו ללא פעילים ולא יקבלו עוד גליונות. הם לא נמחקים: ההיסטוריה שלהם נשמרת, ואפשר להחזיר נמען לפעיל במסך הנמענים.'),
+      field('קובץ', h('div', { class: 'row' }, rmFile, rmInfo)), field('או הדבקה ישירה', rmArea),
+      field('מה לעשות עם הכתובות', rmMode), rmListsBox, rmMissingBox,
+      h('div', { style: 'margin-top:16px' }, rmGo)) : null,
+    rmResult,
   ]);
 }
 
