@@ -2,7 +2,8 @@
 export const PERM_GROUPS = [
   ['גליונות', [
     ['campaigns.view', 'צפייה בגליונות'], ['campaigns.edit', 'יצירה ועריכה, בלוקים שמורים, ושליחת בדיקה לכתובות הקבועות'],
-    ['campaigns.send', 'שליחה, תזמון, השהיה ואוטומציות'], ['stats.view', 'נתוני שליחה ורשימות נמענים לפי תגובה'],
+    ['campaigns.send', 'שליחה, תזמון, השהיה ואוטומציות'], ['stats.view', 'צפייה בנתוני שליחה ורשימות נמענים לפי תגובה, וייצוא תוצאות סקר בלבד'],
+    ['stats.export', 'ייצוא נתוני שליחה: דוח Excel מלא ורשימות נמענים לפי תגובה'],
   ]],
   ['נמענים', [
     ['subscribers.view', 'צפייה בנמענים'], ['subscribers.edit', 'הוספה, עריכה ופעולות מרוכזות'],
@@ -27,7 +28,8 @@ const RULES = [
   [/^\/subscribers/, { GET: 'subscribers.view', _: 'subscribers.edit' }],
   [/^\/(brand|blocks)/, { GET: 'campaigns.view', _: 'campaigns.edit' }],
   [/^\/campaigns\/:id\/(send|pause|resume|unschedule|requeue-blocked|add-lists)$/, 'campaigns.send'],
-  [/^\/campaigns\/:id\/(stats|people|people\.csv|report\.xlsx)$/, 'stats.view'],
+  [/^\/campaigns\/:id\/(people\.csv|report\.xlsx)$/, 'stats.export'],
+  [/^\/campaigns\/:id\/(stats|people|polls\.xlsx)$/, 'stats.view'],
   [/^\/campaigns\/:id\/check$/, 'campaigns.view'],
   [/^\/campaigns/, { GET: 'campaigns.view', _: 'campaigns.edit' }],
   [/^\/ai\/test$/, 'settings.manage'],
