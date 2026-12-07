@@ -1321,6 +1321,38 @@ try {
   }
   step('הרשאת ייצוא נפרדת: צופה מקבל רק את תוצאות הסקר');
 
+  // --- גרסה 0.9.14: ייבוא כתובות להסרה ---
+  {
+    const a = (await ok('POST', '/api/lists', { name: 'הסרה א' })).id; const b = (await ok('POST', '/api/lists', { name: 'הסרה ב' })).id;
+    await ok('POST', '/api/import', { text: 'rm1@rm.test\nrm2@rm.test\nrm3@rm.test\nkeep@rm.test', listIds: [a, b] });
+    app.db.run("UPDATE subscribers SET status='bounced' WHERE email='rm3@rm.test'");
+    const camp = await ok('POST', '/api/campaigns', { subject: 'הסרה' });
+    await ok('PUT', `/api/campaigns/${camp.id}`, { subject: 'הסרה', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: defaultDesign(), html: '', listIds: [a] });
+    await ok('POST', `/api/campaigns/${camp.id}/send`, {});
+    const st = (e) => app.db.get('SELECT status FROM subscribers WHERE email=?', e)?.status;
+    const subsOf = (e) => Number(app.db.get('SELECT COUNT(*) n FROM subscriptions WHERE subscriber_id=(SELECT id FROM subscribers WHERE email=?)', e).n);
+    assert.equal((await call('POST', '/api/import/remove', { text: '' })).status, 400);
+    assert.equal((await call('POST', '/api/import/remove', { text: 'rm1@rm.test', mode: 'lists', listIds: [] })).status, 400);
+    // הוצאה מרשימה אחת בלבד: נשאר פעיל
+    const l = await ok('POST', '/api/import/remove', { text: 'RM1@rm.test', mode: 'lists', listIds: [b] });
+    assert.ok(l.found === 1 && l.fromLists === 1 && st('rm1@rm.test') === 'active' && subsOf('rm1@rm.test') === 1);
+    // הפיכה ללא פעילים
+    const r = await ok('POST', '/api/import/remove', { text: 'email\nrm1@rm.test\nRm2@Rm.test\nrm3@rm.test\nnew@rm.test\nnot-an-email', mode: 'deactivate' });
+    assert.deepEqual([r.changed, r.already, r.notFound, r.added, r.invalid], [2, 1, 1, 0, 1]);
+    assert.ok(st('rm1@rm.test') === 'unsubscribed' && st('rm2@rm.test') === 'unsubscribed' && st('rm3@rm.test') === 'bounced' && st('keep@rm.test') === 'active' && !st('new@rm.test'));
+    assert.deepEqual(r.missing, ['new@rm.test']);
+    const before = received.length;
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    assert.equal(received.length, before + 1, 'רק מי שנשאר פעיל מקבל את הגליון שבתור');
+    assert.equal((await ok('GET', `/api/campaigns/${camp.id}`)).status, 'sent');
+    // שמירת כתובות שלא קיימות כחסומות מראש
+    const m = await ok('POST', '/api/import/remove', { text: 'new@rm.test', mode: 'deactivate', addMissing: true });
+    assert.ok(m.added === 1 && st('new@rm.test') === 'unsubscribed');
+    await ok('POST', '/api/import', { text: 'new@rm.test', listIds: [a] });
+    assert.equal(st('new@rm.test'), 'unsubscribed', 'ייבוא רגיל לא מחזיר לפעיל כתובת שהוסרה');
+  }
+  step('ייבוא כתובות להסרה: ללא פעילים, או הוצאה מרשימות מסוימות');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
