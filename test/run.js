@@ -1374,6 +1374,38 @@ try {
   }
   step('ייבוא הסרה גדול מסתיים מהר (אינדקס משלוחים לפי נמען)');
 
+  // --- גרסה 0.9.16: ביטול הסרה לפי קובץ ---
+  {
+    const l = (await ok('POST', '/api/lists', { name: 'ביטול הסרה' })).id;
+    const names = Array.from({ length: 12 }, (_, i) => `un${i}@undo.test`);
+    await ok('POST', '/api/import', { text: names.join('\n'), listIds: [l] });
+    const sid = (e) => app.db.get('SELECT id FROM subscribers WHERE email=?', e).id;
+    const st = (e) => app.db.get('SELECT status FROM subscribers WHERE email=?', e).status;
+    const camp = await ok('POST', '/api/campaigns', { subject: 'ביטול הסרה' });
+    await ok('PUT', `/api/campaigns/${camp.id}`, { subject: 'ביטול הסרה', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: defaultDesign(), html: '', listIds: [l] });
+    await ok('POST', `/api/campaigns/${camp.id}/send`, {}); await ok('POST', `/api/campaigns/${camp.id}/pause`, {});
+    // un0 הסיר את עצמו דרך קישור, un1 הוסר ידנית בעבר, un2 בהסרה מרוכזת ישנה (עם עוד כתובות)
+    app.db.run("UPDATE subscribers SET status='unsubscribed', unsubscribed_at=1700000001 WHERE id=?", sid('un0@undo.test'));
+    app.db.run('UPDATE deliveries SET unsubscribed_at=1700000001 WHERE campaign_id=? AND subscriber_id=?', camp.id, sid('un0@undo.test'));
+    app.db.run("UPDATE subscribers SET status='unsubscribed', unsubscribed_at=1700000777 WHERE id=?", sid('un1@undo.test'));
+    const file = '"email"\n' + names.map((n) => `"${n}"`).join('\n') + '\n"new1@undo.test"\n"new2@undo.test"';
+    const r = await ok('POST', '/api/import/remove', { text: file, mode: 'deactivate', addMissing: true });
+    assert.deepEqual([r.changed, r.already, r.added], [10, 2, 2]);
+    assert.equal(Number(app.db.get("SELECT COUNT(*) n FROM deliveries WHERE campaign_id=? AND status='skipped'", camp.id).n), 10);
+    const pre = await ok('POST', '/api/import/restore', { text: file });
+    assert.ok(pre.preview && pre.removed === 14 && pre.self === 1 && pre.single === 1);
+    assert.equal(pre.batches.length, 1); assert.equal(pre.batches[0].n, 12, 'עשרה שהוסרו ושניים שנשמרו כחסומים מראש');
+    assert.equal(st('un5@undo.test'), 'unsubscribed', 'תצוגה מקדימה לא משנה כלום');
+    assert.equal((await call('POST', '/api/import/restore', { text: file, stamps: [123] })).status, 400);
+    const done = await ok('POST', '/api/import/restore', { text: file, stamps: [pre.batches[0].at] });
+    assert.deepEqual([done.restored, done.requeued], [12, 10]);
+    assert.ok(st('un5@undo.test') === 'active' && st('new1@undo.test') === 'active');
+    assert.ok(st('un0@undo.test') === 'unsubscribed' && st('un1@undo.test') === 'unsubscribed', 'מי שהסיר את עצמו או הוסר בנפרד נשאר מוסר');
+    assert.equal(Number(app.db.get("SELECT COUNT(*) n FROM deliveries WHERE campaign_id=? AND status='skipped'", camp.id).n), 0, 'מי שחזר לפעיל חזר גם לתור');
+    assert.equal((await ok('POST', '/api/import/restore', { text: file })).batches.length, 0);
+  }
+  step('ביטול הסרה לפי קובץ: מחזיר רק את מי שהוסר בפעולה מרוכזת');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
