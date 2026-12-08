@@ -23,7 +23,7 @@ const RULES = [
   [/^\/legacy/, 'campaigns.edit'],
   [/^\/upload$/, ['campaigns.edit', 'settings.manage']],
   [/^\/lists/, { GET: 'lists.view', _: 'lists.edit' }],
-  [/^\/import\/remove$/, 'subscribers.edit'],
+  [/^\/import\/(remove|restore)$/, 'subscribers.edit'],
   [/^\/import$/, 'subscribers.import'],
   [/^\/export$/, 'subscribers.export'],
   [/^\/subscribers/, { GET: 'subscribers.view', _: 'subscribers.edit' }],
