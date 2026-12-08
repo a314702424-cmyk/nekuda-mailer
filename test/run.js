@@ -1353,6 +1353,27 @@ try {
   }
   step('ייבוא כתובות להסרה: ללא פעילים, או הוצאה מרשימות מסוימות');
 
+  // --- גרסה 0.9.15: ייבוא הסרה גדול לא תוקע את השרת ---
+  {
+    assert.ok(app.db.get("SELECT 1 x FROM sqlite_master WHERE type='index' AND name='deliveries_subscriber'"), 'אינדקס משלוחים לפי נמען');
+    const plan = app.db.all("EXPLAIN QUERY PLAN UPDATE deliveries SET status='skipped' WHERE subscriber_id=1 AND status='pending'").map((r) => r.detail).join(' ');
+    assert.ok(/deliveries_subscriber/.test(plan) && !/SCAN deliveries(?! USING)/.test(plan), 'עדכון לפי נמען משתמש באינדקס: ' + plan);
+    // 3,000 כתובות מול תור של 6,000 משלוחים: חייב להסתיים מהר
+    const l = (await ok('POST', '/api/lists', { name: 'עומס' })).id;
+    const many = Array.from({ length: 6000 }, (_, i) => `load${i}@load.test`);
+    await ok('POST', '/api/import', { text: many.join('\n'), listIds: [l] });
+    const camp = await ok('POST', '/api/campaigns', { subject: 'עומס' });
+    await ok('PUT', `/api/campaigns/${camp.id}`, { subject: 'עומס', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: defaultDesign(), html: '', listIds: [l] });
+    await ok('POST', `/api/campaigns/${camp.id}/send`, {});
+    const t0 = Date.now();
+    const r = await ok('POST', '/api/import/remove', { text: '"email"\n' + many.slice(0, 3000).map((e) => `"${e}"`).join('\n'), mode: 'deactivate' });
+    assert.equal(r.changed, 3000);
+    assert.ok(Date.now() - t0 < 5000, `ההסרה ארכה ${Date.now() - t0} אלפיות שנייה`);
+    assert.equal(Number(app.db.get("SELECT COUNT(*) n FROM deliveries WHERE campaign_id=? AND status='pending'", camp.id).n), 3000);
+    await ok('POST', `/api/campaigns/${camp.id}/pause`, {});
+  }
+  step('ייבוא הסרה גדול מסתיים מהר (אינדקס משלוחים לפי נמען)');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
