@@ -952,6 +952,30 @@ async function importPage() {
       await loadLists();
     } finally { rmGo.disabled = false; }
   }) }, 'ביצוע ההסרה');
+  // ביטול הסרה לפי קובץ: קודם תצוגה מקדימה של פעולות ההסרה המרוכזות, ואז ביטול של מה שסומן
+  const rmUndo = h('button', { onclick: safe(async () => {
+    const textIn = rmText ?? rmArea.value;
+    if (!String(textIn).trim()) { toast('קודם מעלים את הקובץ או מדביקים את הכתובות שרוצים להחזיר לפעילים', true); return; }
+    const d = await api('POST', '/import/restore', { text: textIn });
+    const weekAgo = Date.now() / 1000 - 7 * 86400;
+    const rows = d.batches.map((b) => ({ ...b, check: h('input', { type: 'checkbox', checked: b.at >= weekAgo }) }));
+    dialog('ביטול הסרה לפי קובץ', h('div', { style: 'min-width:min(600px,88vw)' },
+      h('p', { class: 'muted' }, `בקובץ ${fmt(d.total)} כתובות, ו-${fmt(d.removed)} מהן במצב "הוסר". כאן מופיעות פעולות ההסרה המרוכזות שסימנו אותן. מסמנים איזו פעולה לבטל, והנמענים שלה חוזרים להיות פעילים.`),
+      rows.length ? h('table', { class: 'data' }, h('tr', {}, ['לבטל', 'מועד פעולת ההסרה', 'נמענים'].map((t) => h('th', {}, t))),
+        rows.map((r) => h('tr', {}, h('td', {}, r.check), h('td', {}, r.at ? date(r.at) : 'ללא תאריך'), h('td', { class: 'num' }, fmt(r.n))))) : h('p', { class: 'notice' }, 'לא נמצאה פעולת הסרה מרוכזת לכתובות שבקובץ.'),
+      d.self ? h('p', { class: 'muted small-note' }, `${fmt(d.self)} נמענים הסירו את עצמם דרך קישור ההסרה בגליון. הם לא יוחזרו.`) : null,
+      d.single ? h('p', { class: 'muted small-note' }, `${fmt(d.single)} נמענים הוסרו אחד-אחד ולא בפעולה מרוכזת. גם הם לא יוחזרו.`) : null), (close) => [
+      h('button', { onclick: close }, 'ביטול'),
+      h('button', { class: 'primary', disabled: !rows.length, onclick: safe(async () => {
+        const stamps = rows.filter((r) => r.check.checked).map((r) => r.at);
+        if (!stamps.length) { toast('לא סומנה פעולה לביטול', true); return; }
+        const n = rows.filter((r) => r.check.checked).reduce((s, r) => s + r.n, 0);
+        if (!window.confirm(`להחזיר ${fmt(n)} נמענים למצב פעיל? הם יחזרו לקבל גליונות.`)) return;
+        const r = await api('POST', '/import/restore', { text: textIn, stamps });
+        close(); rmResult.replaceChildren(h('div', { class: 'notice good' }, `${fmt(r.restored)} נמענים חזרו להיות פעילים.` + (r.requeued ? ` ${fmt(r.requeued)} מהם חזרו לתור של הגליון שבשליחה.` : '')));
+        await loadLists();
+      }) }, 'החזרה לפעילים')]);
+  }) }, 'ביטול הסרה לפי קובץ');
   shell([
     h('h1', {}, 'ייבוא נמענים'),
     h('div', { class: 'card' },
@@ -965,7 +989,8 @@ async function importPage() {
       h('p', { class: 'muted' }, 'מעלים קובץ או מדביקים רשימת כתובות, אחת בכל שורה. הנמענים האלה יהפכו ללא פעילים ולא יקבלו עוד גליונות. הם לא נמחקים: ההיסטוריה שלהם נשמרת, ואפשר להחזיר נמען לפעיל במסך הנמענים.'),
       field('קובץ', h('div', { class: 'row' }, rmFile, rmInfo)), field('או הדבקה ישירה', rmArea),
       field('מה לעשות עם הכתובות', rmMode), rmListsBox, rmMissingBox,
-      h('div', { style: 'margin-top:16px' }, rmGo)) : null,
+      h('div', { class: 'row', style: 'margin-top:16px;gap:10px;flex-wrap:wrap' }, rmGo, rmUndo),
+      h('p', { class: 'muted small-note' }, 'הסרת בטעות? מעלים שוב את אותו קובץ ולוחצים "ביטול הסרה לפי קובץ". מי שהסיר את עצמו דרך קישור ההסרה לא יוחזר.')) : null,
     rmResult,
   ]);
 }
