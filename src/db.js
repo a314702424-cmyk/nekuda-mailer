@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS deliveries(
   PRIMARY KEY(campaign_id, subscriber_id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS deliveries_pending ON deliveries(campaign_id, status, next_try);
 CREATE INDEX IF NOT EXISTS deliveries_sent_at ON deliveries(sent_at);
+-- חיפוש לפי נמען: בלי האינדקס הזה כל עדכון של נמען בודד סורק את כל טבלת המשלוחים
+CREATE INDEX IF NOT EXISTS deliveries_subscriber ON deliveries(subscriber_id, status);
 CREATE TABLE IF NOT EXISTS links(
   id INTEGER PRIMARY KEY, campaign_id INTEGER NOT NULL, url TEXT NOT NULL, clicks INTEGER NOT NULL DEFAULT 0,
   UNIQUE(campaign_id, url));
