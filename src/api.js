@@ -570,6 +570,38 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
     json(res, { ok: true, mode, ...out });
   }, { bodyLimit: 80 * 1024 * 1024 });
 
+  // ביטול הסרה לפי קובץ: מחזיר לפעיל כתובות שהוסרו בפעולה מרוכזת (ייבוא הסרה), ולא נוגע במי שהסיר את עצמו דרך קישור ההסרה.
+  // בלי stamps מוחזרת תצוגה מקדימה של ה"מנות": כל פעולה מרוכזת מסמנת את כל הנמענים שלה באותה שנייה בדיוק.
+  api('POST', '/import/restore', ({ res, body }) => {
+    const { rows, invalid } = parseContacts(body.text);
+    need(rows.length, invalid ? 'לא נמצאה אף כתובת תקינה' : 'לא התקבל תוכן');
+    const subs = [];
+    for (const r of rows) {
+      const s = db.get("SELECT id, unsubscribed_at FROM subscribers WHERE email=? AND status='unsubscribed'", r.email);
+      if (s) subs.push(s);
+    }
+    // מי שלחץ בעצמו על קישור ההסרה באחד הגליונות נשאר מוסר תמיד
+    const self = new Set();
+    for (const s of subs) if (db.get('SELECT 1 x FROM deliveries WHERE subscriber_id=? AND unsubscribed_at IS NOT NULL LIMIT 1', s.id)) self.add(s.id);
+    const groups = new Map();
+    for (const s of subs) if (!self.has(s.id)) { const k = Number(s.unsubscribed_at) || 0; groups.set(k, (groups.get(k) || 0) + 1); }
+    const batches = [...groups.entries()].filter(([, n]) => n >= 5).map(([at, n]) => ({ at, n })).sort((a, b) => b.at - a.at);
+    const single = [...groups.entries()].filter(([, n]) => n < 5).reduce((n, [, c]) => n + c, 0);
+    if (!Array.isArray(body.stamps)) { json(res, { preview: true, total: rows.length, invalid, removed: subs.length, self: self.size, single, batches }); return; }
+    const want = new Set(body.stamps.map(Number).filter((n) => groups.get(n) >= 5));
+    need(want.size, 'לא נבחרה פעולת הסרה לביטול');
+    let restored = 0; let requeued = 0;
+    db.tx(() => {
+      for (const s of subs) {
+        if (self.has(s.id) || !want.has(Number(s.unsubscribed_at) || 0)) continue;
+        db.run("UPDATE subscribers SET status='active', unsubscribed_at=NULL WHERE id=?", s.id);
+        requeued += Number(db.run("UPDATE deliveries SET status='pending', next_try=0 WHERE subscriber_id=? AND status='skipped' AND campaign_id IN (SELECT id FROM campaigns WHERE status IN ('sending','paused'))", s.id).changes) || 0;
+        restored++;
+      }
+    });
+    json(res, { ok: true, restored, requeued });
+  }, { bodyLimit: 80 * 1024 * 1024 });
+
   api('POST', '/import', ({ res, body }) => {
     const { rows, invalid } = parseContacts(body.text);
     need(rows.length, invalid ? 'לא נמצאה אף כתובת תקינה' : 'לא התקבל תוכן לייבוא');
