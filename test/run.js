@@ -1406,6 +1406,23 @@ try {
   }
   step('ביטול הסרה לפי קובץ: מחזיר רק את מי שהוסר בפעולה מרוכזת');
 
+  // --- גרסה 0.9.17: כוכבית מפרידה ממורכזת בדיוק ---
+  {
+    const d = defaultDesign();
+    const html = (h) => { d.blocks = [{ type: 'text', html: h }]; return renderDesign(d, {}); };
+    let out = html('<p>א</p><ul><li style="text-align: center;">*</li></ul><p>ב</p>');
+    assert.ok(!/<ul|<li/.test(out) && out.includes('<p style="margin:0 0 1em 0;text-align:center;">*</p>'), 'כוכבית בודדת ברשימה הופכת לפסקה ממורכזת');
+    out = html('<ol><li><b>* * *</b></li></ol>');
+    assert.ok(!/<ol|<li/.test(out) && out.includes('<b>* * *</b></p>'));
+    out = html('<blockquote style="margin: 0 40px 0 0; border: none; padding: 0px;"><p style="text-align: center;">*</p><div style="text-align: center;"><b>ייחודיות</b></div></blockquote>');
+    assert.ok(!out.includes('<blockquote') && out.includes('ייחודיות'), 'הזחה סביב תוכן ממורכז מוסרת');
+    out = html('<blockquote style="margin: 0 40px 0 0;"><blockquote style="margin: 0 40px 0 0;"><p style="text-align: center;">*</p></blockquote></blockquote>');
+    assert.ok(!out.includes('<blockquote'), 'גם הזחה כפולה');
+    out = html('<blockquote style="margin: 0 40px 0 0;"><p>ציטוט מוזח רגיל</p></blockquote><ul><li>פריט ראשון</li><li>*</li></ul><ul><li>מילה</li></ul>');
+    assert.ok(out.includes('<blockquote') && (out.match(/<ul/g) || []).length === 2 && out.includes('<li>*</li>'), 'הזחה ורשימה רגילות לא משתנות');
+  }
+  step('כוכבית מפרידה בתוך הזחה או רשימה מתיישרת למרכז האמיתי');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
