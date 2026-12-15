@@ -266,6 +266,21 @@ export async function mountBuilder(container, design, opts) {
         const r = document.createRange(); r.selectNodeContents(sp); sel.removeAllRanges(); sel.addRange(r); });
       sync();
     };
+    /** מוסיף פסקה נפרדת עם כוכבית ממורכזת, אחרי הפסקה שבה נמצא הסמן (ומחוץ לרשימה או להזחה). */
+    const separator = () => {
+      area.focus();
+      const sel = window.getSelection();
+      let range = sel.rangeCount && area.contains(sel.getRangeAt(0).commonAncestorContainer) ? sel.getRangeAt(0) : liveRange();
+      let at = range ? range.endContainer : null;
+      // עולים עד לילד הישיר של אזור העריכה, כדי שהמפריד לא ייכנס לתוך רשימה, הזחה או פסקה אחרת
+      while (at && at !== area && at.parentNode !== area) at = at.parentNode;
+      const star = document.createElement('p'); star.style.textAlign = 'center'; star.textContent = '*';
+      const next = document.createElement('p'); next.append(document.createElement('br'));
+      if (at && at !== area) { if (at.nodeType === 3) { const wrap = document.createElement('p'); at.replaceWith(wrap); wrap.append(at); at = wrap; } at.after(star, next); }
+      else area.append(star, next);
+      const r = document.createRange(); r.setStart(next, 0); r.collapse(true); sel.removeAllRanges(); sel.addRange(r);
+      sync();
+    };
     const pick2 = (label, title, options, fn) => { const el = h('select', { title, onchange: () => { if (el.value !== '') fn(el.value); el.value = ''; } },
       h('option', { value: '' }, label), options.map(([v, t]) => h('option', { value: v }, t))); return el; };
     const tools = h('div', { class: 'rte-tools' },
@@ -286,7 +301,7 @@ export async function mountBuilder(container, design, opts) {
       btn('• רשימה', 'רשימת תבליטים', () => run('insertUnorderedList')), btn('1. רשימה', 'רשימה ממוספרת', () => run('insertOrderedList')),
       btn('ימין', 'יישור לימין', () => run('justifyRight')), btn('מרכז', 'יישור למרכז', () => run('justifyCenter')), btn('שמאל', 'יישור לשמאל', () => run('justifyLeft')),
       btn('לשני הצדדים', 'יישור לשני הצדדים (שורות מלאות, כמו בספר)', () => run('justifyFull')),
-      btn('✻ מפריד', 'כוכבית מפרידה בין קטעים, ממורכזת בדיוק באמצע העמוד', () => { run('insertHTML', '<p style="text-align:center;">*</p><p><br></p>'); }),
+      btn('✻ מפריד', 'כוכבית מפרידה בין קטעים, ממורכזת בדיוק באמצע העמוד', () => separator()),
       h('span', { class: 'sep' }),
       btn('S', 'קו חוצה', () => run('strikeThrough'), 'text-decoration:line-through'),
       btn('x²', 'כתב עילי', () => run('superscript')), btn('x₂', 'כתב תחתי', () => run('subscript')),

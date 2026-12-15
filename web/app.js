@@ -19,10 +19,19 @@ export function toast(msg, bad = false) {
   setTimeout(() => el.remove(), bad ? 7000 : 3500);
 }
 
+let loadedVersion = '';
+function offerReload(v) {
+  if (document.getElementById('nm-newver')) return;
+  document.body.append(h('div', { id: 'nm-newver', class: 'newver' }, `המערכת עודכנה לגרסה ${v}. הדף הזה עדיין מציג את הגרסה הקודמת.`,
+    h('button', { class: 'primary small', onclick: () => location.reload() }, 'רענון הדף')));
+}
 async function api(method, url, body, opts = {}) {
   const headers = { 'X-Requested-With': 'nm', ...(opts.headers || {}) };
   if (body !== undefined && !opts.raw) headers['Content-Type'] = 'application/json';
   const res = await fetch('/api' + url, { method, headers, body: body === undefined ? undefined : (opts.raw ? body : JSON.stringify(body)) });
+  // השרת עודכן בזמן שהדף פתוח: מציעים רענון, כי הדף עדיין מריץ את הקוד הישן
+  const live = res.headers.get('x-nm-version');
+  if (live) { if (!loadedVersion) loadedVersion = live; else if (live !== loadedVersion) offerReload(live); }
   if (res.status === 401 && state.meta?.user) { state.meta.user = null; route(); throw new Error('נדרשת התחברות מחדש'); }
   const data = (res.headers.get('content-type') || '').includes('json') ? await res.json() : await res.text();
   if (!res.ok) throw new Error(data?.error || 'הפעולה נכשלה');

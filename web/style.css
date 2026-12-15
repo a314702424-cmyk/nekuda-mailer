@@ -178,3 +178,6 @@ pre.code{direction:ltr;text-align:left;background:#f4f6fa;border:1px solid var(-
 
 /* גרסה 0.9.8 */
 .pill{display:inline-block;padding:3px 10px;border-radius:999px;background:#eef2fb;border:1px solid var(--line);font-size:13px}
+
+/* גרסה 0.9.18 */
+.newver{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:9999;background:#fff8e1;border:1px solid #e0b100;border-radius:10px;padding:10px 16px;box-shadow:0 6px 24px rgba(0,0,0,.18);display:flex;gap:12px;align-items:center;font-weight:600}
