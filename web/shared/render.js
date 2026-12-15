@@ -109,10 +109,24 @@ const CENTERED_QUOTE = /<blockquote\b[^>]*>(\s*(?:<(p|div|h[1-6])\b[^>]*text-ali
  * מיישר למרכז אמיתי תוכן ממורכז שנמצא בתוך הזחה או רשימה. הזחה ורשימה מוסיפות שוליים בצד אחד בלבד,
  * ולכן כוכבית מפרידה שנכתבה בתוכן נראית מוסטת מהמרכז של העמוד.
  */
+// פסקה שכל התוכן שלה הוא סימן מפריד, אולי עם רווחים מסביב (מי שמנסה למרכז ידנית בעזרת רווחים)
+const SYMS = '[*✻✽❋⁂•·~◆◇★☆✦❖–—-]';
+const PAD = '(?:\\s|&nbsp;|\u00a0|<br\\s*\\/?>)*';
+const ORNAMENT_PARA = new RegExp(`<(p|div)\\b([^>]*)>((?:${PAD}<(?:b|strong|i|em|u|span|font)\\b[^>]*>)*)${PAD}(${SYMS}(?:(?:\\s|&nbsp;|\u00a0)*${SYMS}){0,6})${PAD}((?:<\\/(?:b|strong|i|em|u|span|font)>${PAD})*)<\\/\\1>`, 'gi');
+const unpad = (t) => t.replace(/&nbsp;|\u00a0|<br\s*\/?>/gi, '').replace(/>\s+</g, '><').trim();
+/** משאיר מהעיצוב של הפסקה רק מה שלא משפיע על המיקום לרוחב, ומוסיף מירכוז. */
+const centerStyle = (attrs) => {
+  const m = /style\s*=\s*"([^"]*)"/i.exec(attrs || '');
+  const keep = (m ? m[1] : '').split(';').map((d) => d.trim()).filter((d) => d && !/^(text-align|text-indent|direction|padding|padding-(left|right|inline[\w-]*)|margin-(left|right|inline[\w-]*)|float|width)\s*:/i.test(d) && !/^margin\s*:/i.test(d));
+  return ['text-align:center', ...keep].join(';') + ';';
+};
+
 function trueCenter(html) {
   let out = html; let prev;
   do { prev = out; out = out.replace(CENTERED_QUOTE, '$1'); } while (out !== prev);
-  return out.replace(ORNAMENT_LIST, (m, tag, sym) => `<p style="text-align:center;">${sym.trim()}</p>`);
+  out = out.replace(ORNAMENT_LIST, (m, tag, sym) => `<p style="text-align:center;">${sym.trim()}</p>`);
+  // כוכבית מפרידה תמיד במרכז המדויק: בלי רווחים שנוספו ידנית, בלי הזחה ובלי יישור אחר
+  return out.replace(ORNAMENT_PARA, (m, tag, attrs, open, sym, close) => `<p style="${centerStyle(attrs)}">${unpad(open)}${sym.replace(/&nbsp;|\u00a0/g, ' ').replace(/\s+/g, ' ').trim()}${unpad(close)}</p>`);
 }
 
 function inlineRich(htmlStr, s, extraP = '') {
