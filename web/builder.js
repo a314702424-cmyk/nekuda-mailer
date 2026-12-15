@@ -286,6 +286,7 @@ export async function mountBuilder(container, design, opts) {
       btn('• רשימה', 'רשימת תבליטים', () => run('insertUnorderedList')), btn('1. רשימה', 'רשימה ממוספרת', () => run('insertOrderedList')),
       btn('ימין', 'יישור לימין', () => run('justifyRight')), btn('מרכז', 'יישור למרכז', () => run('justifyCenter')), btn('שמאל', 'יישור לשמאל', () => run('justifyLeft')),
       btn('לשני הצדדים', 'יישור לשני הצדדים (שורות מלאות, כמו בספר)', () => run('justifyFull')),
+      btn('✻ מפריד', 'כוכבית מפרידה בין קטעים, ממורכזת בדיוק באמצע העמוד', () => { run('insertHTML', '<p style="text-align:center;">*</p><p><br></p>'); }),
       h('span', { class: 'sep' }),
       btn('S', 'קו חוצה', () => run('strikeThrough'), 'text-decoration:line-through'),
       btn('x²', 'כתב עילי', () => run('superscript')), btn('x₂', 'כתב תחתי', () => run('subscript')),
