@@ -114,6 +114,8 @@ const SYMS = '[*✻✽❋⁂•·~◆◇★☆✦❖–—-]';
 const PAD = '(?:\\s|&nbsp;|\u00a0|<br\\s*\\/?>)*';
 const ORNAMENT_PARA = new RegExp(`<(p|div)\\b([^>]*)>((?:${PAD}<(?:b|strong|i|em|u|span|font)\\b[^>]*>)*)${PAD}(${SYMS}(?:(?:\\s|&nbsp;|\u00a0)*${SYMS}){0,6})${PAD}((?:<\\/(?:b|strong|i|em|u|span|font)>${PAD})*)<\\/\\1>`, 'gi');
 const unpad = (t) => t.replace(/&nbsp;|\u00a0|<br\s*\/?>/gi, '').replace(/>\s+</g, '><').trim();
+const BLANK = `(?:<p\\b[^>]*>${PAD}<\\/p>|<div\\b[^>]*>${PAD}<\\/div>|<br\\s*\\/?>|&nbsp;|\\s|\u00a0)*`;
+const AROUND_SEP = new RegExp(`${BLANK}\u0001([^\u0001]*)\u0001${BLANK}`, 'gi');
 /** משאיר מהעיצוב של הפסקה רק מה שלא משפיע על המיקום לרוחב, ומוסיף מירכוז. */
 const centerStyle = (attrs) => {
   const m = /style\s*=\s*"([^"]*)"/i.exec(attrs || '');
@@ -126,7 +128,9 @@ function trueCenter(html) {
   do { prev = out; out = out.replace(CENTERED_QUOTE, '$1'); } while (out !== prev);
   out = out.replace(ORNAMENT_LIST, (m, tag, sym) => `<p style="text-align:center;">${sym.trim()}</p>`);
   // כוכבית מפרידה תמיד במרכז המדויק: בלי רווחים שנוספו ידנית, בלי הזחה ובלי יישור אחר
-  return out.replace(ORNAMENT_PARA, (m, tag, attrs, open, sym, close) => `<p style="${centerStyle(attrs)}">${unpad(open)}${sym.replace(/&nbsp;|\u00a0/g, ' ').replace(/\s+/g, ' ').trim()}${unpad(close)}</p>`);
+  out = out.replace(ORNAMENT_PARA, (m, tag, attrs, open, sym, close) => `\u0001<p style="${centerStyle(attrs)}">${unpad(open)}${sym.replace(/&nbsp;|\u00a0/g, ' ').replace(/\s+/g, ' ').trim()}${unpad(close)}</p>\u0001`);
+  // שורות ריקות שצמודות למפריד (מעליו או מתחתיו) יוצרות רווח גדול ולא שווה. המרווח נקבע רק לפי הפסקה עצמה
+  return out.replace(AROUND_SEP, '$1').replace(/\u0001/g, '');
 }
 
 function inlineRich(htmlStr, s, extraP = '') {
