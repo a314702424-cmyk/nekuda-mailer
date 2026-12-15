@@ -1423,6 +1423,17 @@ try {
   }
   step('כוכבית מפרידה בתוך הזחה או רשימה מתיישרת למרכז האמיתי');
 
+  // --- גרסה 0.9.18: דף פתוח יודע שהשרת עודכן ---
+  {
+    const meta = await fetch(`${base}/api/meta`);
+    assert.match(meta.headers.get('x-nm-version') || '', /^\d+\.\d+\.\d+$/, 'גרסת המערכת נשלחת בכל תשובה');
+    assert.equal(meta.headers.get('x-nm-version'), (await meta.json()).version);
+    const js = await fetch(`${base}/builder.js`);
+    assert.match(js.headers.get('cache-control') || '', /no-store/, 'קוד הממשק לא נשמר במטמון');
+    assert.ok((await js.text()).includes('✻ מפריד'));
+  }
+  step('דף פתוח מזהה עדכון גרסה, וקוד הממשק לא נשמר במטמון');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
