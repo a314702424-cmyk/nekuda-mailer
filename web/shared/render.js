@@ -100,8 +100,23 @@ const color = (v, d) => (/^#[0-9a-f]{3,8}$/i.test(v || '') ? v : d);
 const num = (v, d, min, max) => { const n = Number(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : d; };
 const alignOf = (v, d = 'right') => (['right', 'center', 'left', 'justify'].includes(v) ? v : d);
 
+// סימן מפריד בין קטעים (כוכבית וכדומה), אולי עטוף בהדגשה או בצבע
+const ORNAMENT = "((?:<(?:b|strong|i|em|u|span|font)\\b[^>]*>\\s*)*[*✻✽❋⁂•·~◆◇★☆✦❖–—-](?:[\\s\u00a0]*[*✻✽❋⁂•·~◆◇★☆✦❖–—-]){0,6}(?:\\s|&nbsp;)*(?:</(?:b|strong|i|em|u|span|font)>\\s*)*)";
+const ORNAMENT_LIST = new RegExp(`<(ul|ol)\\b[^>]*>\\s*<li\\b[^>]*>\\s*(?:<(?:p|div)\\b[^>]*>\\s*)?${ORNAMENT}(?:</(?:p|div)>\\s*)?</li>\\s*</\\1>`, 'gi');
+const CENTERED_QUOTE = /<blockquote\b[^>]*>(\s*(?:<(p|div|h[1-6])\b[^>]*text-align:\s*center[^>]*>(?:(?!<\/?blockquote)[\s\S])*?<\/\2>\s*)+)<\/blockquote>/gi;
+
+/**
+ * מיישר למרכז אמיתי תוכן ממורכז שנמצא בתוך הזחה או רשימה. הזחה ורשימה מוסיפות שוליים בצד אחד בלבד,
+ * ולכן כוכבית מפרידה שנכתבה בתוכן נראית מוסטת מהמרכז של העמוד.
+ */
+function trueCenter(html) {
+  let out = html; let prev;
+  do { prev = out; out = out.replace(CENTERED_QUOTE, '$1'); } while (out !== prev);
+  return out.replace(ORNAMENT_LIST, (m, tag, sym) => `<p style="text-align:center;">${sym.trim()}</p>`);
+}
+
 function inlineRich(htmlStr, s, extraP = '') {
-  return String(htmlStr || '')
+  return trueCenter(String(htmlStr || ''))
     // פסקה בלי עיצוב מקבלת מרווח קבוע. פסקה שעוצבה בעורך (יישור, רווח שורות) שומרת על העיצוב שלה, ומקבלת מרווח רק אם לא נקבע לה אחד
     .replace(/<p(\s[^>]*)?>/gi, (m, a = '') => {
       if (!/style\s*=/i.test(a)) return `<p${a} style="margin:0 0 1em 0;${extraP}">`;
