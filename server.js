@@ -5,13 +5,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb } from './src/db.js';
 import { repairBlocked } from './src/bounce.js';
-import { Router, HttpError, json, send, readBody, serveFile } from './src/http.js';
+import { Router, HttpError, json, send, readBody, serveFile, setAppVersion } from './src/http.js';
 import { registerApi, sessionUser } from './src/api.js';
 import { registerPublic } from './src/public.js';
 import { Worker } from './src/worker.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+setAppVersion(VERSION);
 
 export function createApp({ dataDir, startWorker = true, log = console, restart = null, dns = undefined } = {}) {
   const db = openDb(dataDir);
