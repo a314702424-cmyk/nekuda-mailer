@@ -1450,6 +1450,20 @@ try {
   }
   step('כוכבית מפרידה ממורכזת גם אם הוזזה ידנית ברווחים');
 
+  // --- גרסה 0.9.20: שורות ריקות סביב המפריד לא יוצרות רווח גדול ---
+  {
+    const d = defaultDesign();
+    const html = (h) => { d.blocks = [{ type: 'text', html: h }]; return renderDesign(d, {}); };
+    let out = html('<p>לפני</p><p><br></p><p style="text-align:center">*</p><p><br></p><p>&nbsp;</p><div><br></div><p><b>כותרת</b></p><p><br></p><p>אחרי</p>');
+    assert.ok(/לפני<\/p><p style="margin:0 0 1em 0;text-align:center;">\*<\/p><p style="margin:0 0 1em 0;"><b>כותרת/.test(out), 'שורות ריקות צמודות למפריד מוסרות');
+    assert.ok(/כותרת<\/b><\/p><p style="margin:0 0 1em 0;"><br><\/p>/.test(out), 'שורה ריקה שלא צמודה למפריד נשארת');
+    out = html('<p>לפני</p><p style="text-align:center; margin-top: 30px; margin-bottom: 40px;">*</p><p><br></p><p>אחרי</p>');
+    assert.ok(/margin-top: 30px;margin-bottom: 40px;">\*<\/p><p[^>]*>אחרי/.test(out), 'רווח לפני/אחרי שנקבע למפריד נשמר');
+    const js = await (await fetch(`${base}/builder.js`)).text();
+    assert.ok(js.includes('at.replaceWith(star)'), 'הכפתור לא מוסיף שורה ריקה מיותרת');
+  }
+  step('מפריד בלי רווח גדול: שורות ריקות שצמודות אליו מוסרות');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
