@@ -1434,6 +1434,22 @@ try {
   }
   step('דף פתוח מזהה עדכון גרסה, וקוד הממשק לא נשמר במטמון');
 
+  // --- גרסה 0.9.19: כוכבית מפרידה שמורכזה ידנית ברווחים ---
+  {
+    const d = defaultDesign();
+    const html = (h) => { d.blocks = [{ type: 'text', html: h }]; return renderDesign(d, {}); };
+    const nb = '&nbsp;'.repeat(40);
+    let out = html(`<p>טקסט</p><p style="text-align: justify;">${nb} ${nb}*</p><p>המשך</p>`);
+    assert.ok(/<p style="margin:0 0 1em 0;text-align:center;">\*<\/p>/.test(out) && !out.includes(nb), 'רווחים שנוספו ידנית מוסרים והכוכבית ממורכזת');
+    out = html(`<div>\u00a0\u00a0\u00a0 \u00a0\u00a0<b>*</b>&nbsp;&nbsp;<br></div>`);
+    assert.ok(/text-align:center;"><b>\*<\/b><\/p>/.test(out));
+    out = html('<p dir="ltr" style="text-align: left; margin-right: 80px; line-height: 2;">* &nbsp; * &nbsp; *</p>');
+    assert.ok(/text-align:center;line-height: 2;">\* \* \*<\/p>/.test(out) && !/margin-right|text-align: left/.test(out), 'נשאר רק עיצוב שלא מזיז לרוחב');
+    out = html('<p>* הערה שמתחילה בכוכבית</p><p>מחיר: 5 - 7</p><p style="text-align: left;">-</p>');
+    assert.ok(out.includes('* הערה שמתחילה בכוכבית') && out.includes('מחיר: 5 - 7'), 'פסקה עם טקסט לא משתנה');
+  }
+  step('כוכבית מפרידה ממורכזת גם אם הוזזה ידנית ברווחים');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
