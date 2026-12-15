@@ -275,9 +275,13 @@ export async function mountBuilder(container, design, opts) {
       // עולים עד לילד הישיר של אזור העריכה, כדי שהמפריד לא ייכנס לתוך רשימה, הזחה או פסקה אחרת
       while (at && at !== area && at.parentNode !== area) at = at.parentNode;
       const star = document.createElement('p'); star.style.textAlign = 'center'; star.textContent = '*';
-      const next = document.createElement('p'); next.append(document.createElement('br'));
-      if (at && at !== area) { if (at.nodeType === 3) { const wrap = document.createElement('p'); at.replaceWith(wrap); wrap.append(at); at = wrap; } at.after(star, next); }
-      else area.append(star, next);
+      const blank = (el) => el && el.nodeType === 1 && /^(P|DIV)$/.test(el.tagName) && !el.textContent.replace(/\u00a0/g, ' ').trim() && !el.querySelector('img');
+      if (at && at !== area && at.nodeType === 3) { const wrap = document.createElement('p'); at.replaceWith(wrap); wrap.append(at); at = wrap; }
+      // שורה ריקה שהסמן עומד בה הופכת בעצמה למפריד, ולא נוספת עוד שורה ריקה: כך לא נוצר רווח גדול
+      if (blank(at)) at.replaceWith(star); else if (at && at !== area) at.after(star); else area.append(star);
+      while (blank(star.nextElementSibling) && blank(star.nextElementSibling.nextElementSibling)) star.nextElementSibling.remove();
+      let next = star.nextElementSibling;
+      if (!next) { next = document.createElement('p'); next.append(document.createElement('br')); star.after(next); }
       const r = document.createRange(); r.setStart(next, 0); r.collapse(true); sel.removeAllRanges(); sel.addRange(r);
       sync();
     };
