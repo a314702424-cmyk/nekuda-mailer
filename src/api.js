@@ -872,6 +872,8 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
   const flip = (from, to) => ({ res, params }) => {
     const c = getCampaign(params.id);
     need(c.status === from, 'הפעולה לא מתאימה למצב הגליון', 409);
+    // גליון שנערך בזמן השהיה: מכינים מחדש את הנוסח שנשלח, כדי שמי שעדיין ממתין יקבל את הגרסה המעודכנת
+    if (to === 'sending' && !c.imported_from) prepareCampaign(db, c);
     db.run('UPDATE campaigns SET status=?, scheduled_at=NULL, updated_at=? WHERE id=?', to, now(), c.id);
     json(res, { ok: true });
   };
