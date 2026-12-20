@@ -1464,6 +1464,27 @@ try {
   }
   step('מפריד בלי רווח גדול: שורות ריקות שצמודות אליו מוסרות');
 
+  // --- גרסה 0.9.21: עריכה של גליון מושהה מגיעה למי שעדיין ממתין ---
+  {
+    const l = (await ok('POST', '/api/lists', { name: 'עריכה באמצע' })).id;
+    await ok('POST', '/api/import', { text: 'mid1@x.test\nmid2@x.test', listIds: [l] });
+    const c = await ok('POST', '/api/campaigns', { subject: 'באמצע' });
+    const design = (txt) => { const d = defaultDesign(); d.blocks = [{ type: 'text', html: `<p>${txt}</p>` }, { type: 'button', text: txt === 'נוסח חדש' ? 'פנייה למחבר' : 'כפתור ישן', href: 'https://example.test/' + (txt === 'נוסח חדש' ? 'new' : 'old') }]; return d; };
+    const save = (txt) => ok('PUT', `/api/campaigns/${c.id}`, { subject: 'באמצע', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: design(txt), html: '', listIds: [l] });
+    await save('נוסח ישן');
+    await ok('POST', `/api/campaigns/${c.id}/send`, {});
+    await ok('POST', `/api/campaigns/${c.id}/pause`, {});
+    await save('נוסח חדש');
+    await ok('POST', `/api/campaigns/${c.id}/resume`, {});
+    const before = received.length;
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    const got = received.slice(before).filter((m) => /mid[12]@x\.test/.test(JSON.stringify(m.to || m.rcpt || '') + m.data));
+    assert.equal(got.length, 2);
+    const bodyOf = (m) => decodeParts(m.data).join('\n');
+    for (const m of got) { const b = bodyOf(m); assert.ok(b.includes('נוסח חדש') && b.includes('פנייה למחבר'), 'מי שממתין מקבל את הגרסה שנערכה'); assert.ok(!b.includes('נוסח ישן') && !b.includes('כפתור ישן'), 'הנוסח הישן לא נשלח'); }
+  }
+  step('עריכת גליון מושהה: מי שעדיין ממתין מקבל את הגרסה המעודכנת');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
