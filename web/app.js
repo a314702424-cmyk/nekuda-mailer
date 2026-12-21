@@ -572,16 +572,22 @@ async function queuePage() {
     (d.pendingProviders || []).length ? h('div', { class: 'card' }, h('b', {}, 'הממתינים לפי דומיין (12 הגדולים)'),
       h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;margin-top:8px' }, d.pendingProviders.map((p) => h('span', { class: 'pill ltr' }, `${p.domain}: ${fmt(p.n)}`)))) : null,
     can('campaigns.send') ? (() => {
-      const active = (d.onlyDomains || []).length > 0;
+      const only = (d.onlyDomains || []).length > 0; const noMs = !!d.skipMicrosoft; const active = only || noMs;
       const box = h('input', { type: 'text', class: 'ltr', style: 'max-width:340px', placeholder: 'gmail.com, googlemail.com', value: (d.onlyDomains || []).join(', ') });
-      const save = (v) => safe(async () => { const r = await api('POST', '/queue/domains', { domains: v === undefined ? box.value : v }); toast(r.domains.length ? `השליחה מוגבלת ל: ${r.domains.join(', ')}` : 'הסינון בוטל. השליחה ממשיכה לכל הנמענים'); route(); });
+      const save = (v) => safe(async () => {
+        const r = await api('POST', '/queue/domains', v === 'no-ms' ? { skipMicrosoft: true } : { domains: v === undefined ? box.value : v });
+        toast(r.skipMicrosoft ? 'השליחה ממשיכה לכולם חוץ מכתובות של מיקרוסופט' : r.domains.length ? `השליחה מוגבלת ל: ${r.domains.join(', ')}` : 'הסינון בוטל. השליחה ממשיכה לכל הנמענים'); route();
+      });
+      const waitingOut = Math.max(0, (d.pendingTotal || 0) - (d.pendingMatching || 0));
       return h('div', { class: 'card' },
         h('div', { class: 'row', style: 'align-items:center;gap:10px;flex-wrap:wrap' },
           h('b', {}, 'שליחה רק לספקי דואר מסוימים'), box,
           h('button', { class: 'small', onclick: save('gmail.com, googlemail.com') }, 'Gmail בלבד'),
+          h('button', { class: 'small', title: 'שולח לכל הנמענים, חוץ מכתובות hotmail, outlook, live, msn ו-windowslive', onclick: save('no-ms') }, 'הכל חוץ ממיקרוסופט'),
           h('button', { class: 'small primary', onclick: save() }, 'שמירה'),
           active ? h('button', { class: 'small', onclick: save('') }, 'ביטול הסינון (שליחה לכולם)') : null),
-        active ? h('div', { class: 'notice' }, `הסינון פעיל: נשלח רק לכתובות ${d.onlyDomains.join(', ')}. ממתינים שמתאימים לסינון: ${fmt(d.pendingMatching || 0)}. שאר הנמענים נשארים בתור ויקבלו אחרי ביטול הסינון.`)
+        noMs ? h('div', { class: 'notice' }, `הסינון פעיל: נשלח לכולם חוץ מכתובות של מיקרוסופט (hotmail, outlook, live, msn, windowslive). ממתינים שיישלחו: ${fmt(d.pendingMatching || 0)}. ממתינים של מיקרוסופט שנשארים בתור: ${fmt(waitingOut)}. הם יקבלו אחרי ביטול הסינון.`)
+          : only ? h('div', { class: 'notice' }, `הסינון פעיל: נשלח רק לכתובות ${d.onlyDomains.join(', ')}. ממתינים שמתאימים לסינון: ${fmt(d.pendingMatching || 0)}. שאר הנמענים נשארים בתור ויקבלו אחרי ביטול הסינון.`)
           : h('p', { class: 'muted small-note' }, 'שימושי כשספק מסוים חוסם את השרת: ממשיכים לשלוח לשאר, והנמענים של הספק החסום מחכים בתור.'));
     })() : null,
     d.dailyBase && can('campaigns.send') ? h('div', { class: 'card' },
