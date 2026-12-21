@@ -1485,6 +1485,38 @@ try {
   }
   step('עריכת גליון מושהה: מי שעדיין ממתין מקבל את הגרסה המעודכנת');
 
+  // --- גרסה 0.9.22: שליחה לכולם חוץ מכתובות של מיקרוסופט ---
+  {
+    const l = (await ok('POST', '/api/lists', { name: 'בלי מיקרוסופט' })).id;
+    const ms = ['m1@hotmail.co.il', 'm2@outlook.com', 'm3@live.com', 'm4@msn.com', 'm5@windowslive.com', 'M6@HOTMAIL.COM'];
+    const rest = ['r1@gmail.com', 'r2@walla.co.il', 'r3@alive.com', 'r4@liveperson.com', 'r5@myoutlook.org'];
+    await ok('POST', '/api/import', { text: [...ms, ...rest].join('\n'), listIds: [l] });
+    const c = await ok('POST', '/api/campaigns', { subject: 'בלי מיקרוסופט' });
+    await ok('PUT', `/api/campaigns/${c.id}`, { subject: 'בלי מיקרוסופט', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: defaultDesign(), html: '', listIds: [l] });
+    await ok('POST', '/api/queue/domains', { domains: 'gmail.com' });
+    const r = await ok('POST', '/api/queue/domains', { skipMicrosoft: true });
+    assert.ok(r.skipMicrosoft && r.domains.length === 0, 'הסינון ההפוך מבטל את הסינון לדומיינים');
+    await ok('POST', `/api/campaigns/${c.id}/send`, {});
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    let st = (await ok('GET', `/api/campaigns/${c.id}`));
+    assert.equal(st.stats.sent, rest.length, 'נשלח לכל מי שאינו מיקרוסופט, כולל דומיינים שרק דומים בשם');
+    assert.equal(st.stats.pending, ms.length, 'כתובות מיקרוסופט נשארות בתור');
+    assert.equal(st.status, 'sending', 'הגליון לא מסתיים כל עוד יש ממתינים');
+    let q = await ok('GET', '/api/queue');
+    assert.ok(q.skipMicrosoft && q.pendingTotal - q.pendingMatching >= ms.length, JSON.stringify([q.skipMicrosoft, q.pendingMatching, q.pendingTotal]));
+    assert.ok(q.why.some((w) => w.includes('הכל חוץ ממיקרוסופט')), 'מוסבר למה השליחה עומדת');
+    // מעבר לסינון דומיינים מבטל את הסינון ההפוך, וביטול מלא משחרר את כולם
+    assert.equal((await ok('POST', '/api/queue/domains', { domains: 'gmail.com' })).skipMicrosoft, false);
+    assert.equal((await ok('GET', '/api/queue')).skipMicrosoft, false);
+    await ok('POST', '/api/queue/domains', { domains: '' });
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    st = await ok('GET', `/api/campaigns/${c.id}`);
+    assert.equal(st.stats.sent, ms.length + rest.length); assert.equal(st.status, 'sent');
+    const js = await (await fetch(`${base}/app.js`)).text();
+    assert.ok(js.includes('הכל חוץ ממיקרוסופט'));
+  }
+  step('שליחה לכולם חוץ מכתובות של מיקרוסופט');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
