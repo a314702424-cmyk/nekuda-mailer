@@ -12,7 +12,7 @@ import { campaignReport, pollReport } from './report.js';
 import { findDomainFixes, applyDomainFixes, cleanDomain } from './domainfix.js';
 import { startScan, scanSummary, applyScan, KINDS } from './cleanup.js';
 import { BLOCK_RE, bounceKind } from './bounce.js';
-import { enqueueCampaign, sentToday, campaignAttachments, dailyExtra, dailyTotal, todayKey, sendDomains } from './worker.js';
+import { enqueueCampaign, sentToday, campaignAttachments, dailyExtra, dailyTotal, todayKey, sendDomains, sendFilter, skipMicrosoft } from './worker.js';
 import { buildMessage, SmtpConnection, smtpOptions } from './mailer.js';
 import { ALL_PERMS, permFor } from '../web/shared/perms.js';
 import { htmlToPdf, chromePath } from './pdf.js';
@@ -270,11 +270,16 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
   // ---------- תור שליחה ----------
   // הגבלת השליחה לדומיינים מסוימים (למשל Gmail בלבד). רשימה ריקה מבטלת את הסינון
   api('POST', '/queue/domains', ({ res, body }) => {
+    // הכל חוץ ממיקרוסופט: סינון הפוך. שני הסינונים לא פועלים יחד, הפעלת אחד מבטלת את השני
+    if (body.skipMicrosoft) {
+      db.setSetting('sendOnlyDomains', ''); db.setSetting('sendSkipMicrosoft', '1');
+      return json(res, { ok: true, domains: [], skipMicrosoft: true });
+    }
     const raw = String(body.domains || '').trim();
     const list = sendDomains({ sendOnlyDomains: raw });
     need(!raw || list.length, 'לא זוהה דומיין תקין. כותבים למשל: gmail.com');
-    db.setSetting('sendOnlyDomains', list.join(', '));
-    json(res, { ok: true, domains: list });
+    db.setSetting('sendOnlyDomains', list.join(', ')); db.setSetting('sendSkipMicrosoft', '');
+    json(res, { ok: true, domains: list, skipMicrosoft: false });
   });
 
   // מנת שליחה נוספת להיום בלבד, מעבר לתקרה היומית. count חיובי מוסיף, reset מבטל את התוספת
@@ -302,11 +307,13 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
     if (worker && worker.state.paused) why.push(`הפסקת שליחה פעילה: ${worker.state.paused}`);
     const limit = dailyTotal(settings); const today = sentToday(db);
     if (limit > 0 && today >= limit) why.push(`התקרה היומית מולאה (${today} מתוך ${limit}). השליחה תמשיך מחר, או היום אם מוסיפים מנת שליחה.`);
-    const ds = sendDomains(settings);
-    if (ds.length) {
+    const f = sendFilter(settings);
+    if (f) {
       const match = Number(db.get(`SELECT COUNT(*) n FROM deliveries d JOIN subscribers s ON s.id=d.subscriber_id JOIN campaigns c ON c.id=d.campaign_id
-        WHERE d.status='pending' AND c.status='sending' AND (${ds.map(() => 'lower(s.email) LIKE ?').join(' OR ')})`, ...ds.map((d) => `%@${d}`)).n);
-      if (!match) why.push(`הסינון לספקים פעיל (${ds.join(', ')}) ולא נשארו ממתינים שמתאימים לו. ${pending} הממתינים הם בספקים אחרים, ויישלחו רק אחרי ביטול הסינון.`);
+        WHERE d.status='pending' AND c.status='sending' AND ${f.sql}`, ...f.args).n);
+      if (!match) why.push(skipMicrosoft(settings) && !sendDomains(settings).length
+        ? `הסינון "הכל חוץ ממיקרוסופט" פעיל, ו-${pending} הממתינים שנשארו הם כולם בכתובות של מיקרוסופט. הם יישלחו רק אחרי ביטול הסינון.`
+        : `הסינון לספקים פעיל (${f.label}) ולא נשארו ממתינים שמתאימים לו. ${pending} הממתינים הם בספקים אחרים, ויישלחו רק אחרי ביטול הסינון.`);
     }
     const ready = Number(db.get("SELECT COUNT(*) n FROM deliveries d JOIN campaigns c ON c.id=d.campaign_id WHERE d.status='pending' AND c.status='sending' AND d.next_try<=?", now()).n);
     if (!ready) why.push('כל הממתינים נמצאים בהמתנה לניסיון חוזר אחרי שגיאה זמנית.');
@@ -321,11 +328,13 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
       worker: worker ? worker.state : null,
       sentToday: sentToday(db), dailyLimit: dailyTotal(db.settings()), dailyBase: Number(db.setting('dailyLimit')) || 0, dailyExtra: dailyExtra(db.settings()),
       onlyDomains: sendDomains(db.settings()),
+      skipMicrosoft: skipMicrosoft(db.settings()) && !sendDomains(db.settings()).length,
       pendingMatching: (() => {
-        const ds = sendDomains(db.settings()); if (!ds.length) return null;
+        const f = sendFilter(db.settings()); if (!f) return null;
         return Number(db.get(`SELECT COUNT(*) n FROM deliveries d JOIN subscribers s ON s.id=d.subscriber_id JOIN campaigns c ON c.id=d.campaign_id
-          WHERE d.status='pending' AND c.status IN ('sending','paused') AND (${ds.map(() => 'lower(s.email) LIKE ?').join(' OR ')})`, ...ds.map((d) => `%@${d}`)).n);
+          WHERE d.status='pending' AND c.status IN ('sending','paused') AND ${f.sql}`, ...f.args).n);
       })(),
+      pendingTotal: Number(db.get("SELECT COUNT(*) n FROM deliveries d JOIN campaigns c ON c.id=d.campaign_id WHERE d.status='pending' AND c.status IN ('sending','paused')").n),
       pendingProviders: db.all(`SELECT lower(substr(s.email, instr(s.email,'@')+1)) dom, COUNT(*) n FROM deliveries d JOIN subscribers s ON s.id=d.subscriber_id JOIN campaigns c ON c.id=d.campaign_id
         WHERE d.status='pending' AND c.status IN ('sending','paused') GROUP BY dom ORDER BY n DESC LIMIT 12`).map((r) => ({ domain: r.dom, n: Number(r.n) })),
       why: queueReasons(),

@@ -112,6 +112,17 @@ export function sendDomains(settings) {
   return [...new Set(String(settings.sendOnlyDomains || '').toLowerCase().split(/[\s,;]+/).map((d) => d.replace(/^@/, '').trim()).filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)))].slice(0, 30);
 }
 
+/** הדומיינים של תיבות הדואר של מיקרוסופט: hotmail, outlook, live, msn, windowslive, בכל סיומת מדינה. */
+const MS_LIKE = ['hotmail', 'outlook', 'live', 'msn', 'windowslive'].map((p) => `%@${p}.%`);
+export const skipMicrosoft = (settings) => String(settings.sendSkipMicrosoft || '') === '1';
+/** תנאי ה-SQL של סינון השליחה הפעיל: רק דומיינים מסוימים, או הכל חוץ ממיקרוסופט. null = שולחים לכולם. */
+export function sendFilter(settings, col = 's.email') {
+  const ds = sendDomains(settings);
+  if (ds.length) return { sql: `(${ds.map(() => `lower(${col}) LIKE ?`).join(' OR ')})`, args: ds.map((d) => `%@${d}`), label: ds.join(', ') };
+  if (skipMicrosoft(settings)) return { sql: `NOT (${MS_LIKE.map(() => `lower(${col}) LIKE ?`).join(' OR ')})`, args: [...MS_LIKE], label: 'הכל חוץ ממיקרוסופט' };
+  return null;
+}
+
 export class Worker {
   constructor(db, log = console) { this.db = db; this.log = log; this.running = false; this.state = { lastError: '', lastTick: 0 }; }
 
@@ -144,9 +155,9 @@ export class Worker {
     const rate = Math.max(0.1, Number(settings.sendPerSecond) || 5);
     const dailyLimit = dailyTotal(settings);
     // הגבלת השליחה לדומיינים מסוימים: שאר הנמענים נשארים ממתינים בתור עד שמבטלים את הסינון
-    const domains = sendDomains(settings);
-    const domainSql = domains.length ? ` AND (${domains.map(() => 'lower(s.email) LIKE ?').join(' OR ')})` : '';
-    const domainArgs = domains.map((d) => `%@${d}`);
+    const filter = sendFilter(settings);
+    const domainSql = filter ? ` AND ${filter.sql}` : '';
+    const domainArgs = filter ? filter.args : [];
     let handled = 0;
 
     for (const campaign of db.all("SELECT * FROM campaigns WHERE status='sending' ORDER BY started_at")) {
