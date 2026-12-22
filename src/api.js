@@ -337,6 +337,10 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
       pendingTotal: Number(db.get("SELECT COUNT(*) n FROM deliveries d JOIN campaigns c ON c.id=d.campaign_id WHERE d.status='pending' AND c.status IN ('sending','paused')").n),
       pendingProviders: db.all(`SELECT lower(substr(s.email, instr(s.email,'@')+1)) dom, COUNT(*) n FROM deliveries d JOIN subscribers s ON s.id=d.subscriber_id JOIN campaigns c ON c.id=d.campaign_id
         WHERE d.status='pending' AND c.status IN ('sending','paused') GROUP BY dom ORDER BY n DESC LIMIT 12`).map((r) => ({ domain: r.dom, n: Number(r.n) })),
+      // נמענים שממתינים ליותר מגליון אחד שנמצא בשליחה: הם יקבלו את כולם ברצף
+      pendingInSeveral: Number(db.get("SELECT COUNT(*) n FROM campaigns WHERE status='sending'").n) > 1
+        ? Number(db.get(`SELECT COUNT(*) n FROM (SELECT d.subscriber_id FROM deliveries d JOIN campaigns c ON c.id=d.campaign_id
+            WHERE d.status='pending' AND c.status='sending' GROUP BY d.subscriber_id HAVING COUNT(*) > 1)`).n) : 0,
       why: queueReasons(),
       sendPerSecond: Number(db.setting('sendPerSecond')) || 0,
       campaigns: db.all(`SELECT c.id, c.subject, c.status, c.scheduled_at,
