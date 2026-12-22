@@ -560,8 +560,15 @@ function peopleCard(id) {
 async function queuePage() {
   const d = await api('GET', '/queue');
   const act = (cid, path, label, cls = 'small') => (can('campaigns.send') ? h('button', { class: cls, onclick: safe(async () => { await api('POST', `/campaigns/${cid}/${path}`, {}); route(); }) }, label) : null);
+  // כמה גליונות נשלחים עכשיו במקביל. סינון ספקים ומנות שליחה חלים על כולם יחד
+  const together = d.campaigns.filter((c) => c.status === 'sending' && c.pending > 0);
+  const names = together.map((c) => `"${c.subject || '(ללא נושא)'}" (${fmt(c.pending)} ממתינים)`);
+  const several = (what) => together.length < 2 || window.confirm(`שימו לב: ${together.length} גליונות נמצאים בשליחה במקביל:\n\n${names.join('\n')}\n\n${what} חל על כולם, ונמען שממתין לכמה מהם יקבל את כולם ברצף.\nכדי לשלוח רק גליון אחד, מבטלים כאן ולוחצים "השהיה" על האחרים.\n\nלהמשיך בכל זאת?`);
   shell([
     h('div', { class: 'bar' }, h('h1', {}, 'תור שליחה'), h('button', { onclick: () => route() }, 'רענון')),
+    together.length > 1 ? h('div', { class: 'notice bad', id: 'nm-several' }, h('b', {}, `${together.length} גליונות נשלחים במקביל: `), names.join(', ') + '. '
+      + (d.pendingInSeveral ? `${fmt(d.pendingInSeveral)} נמענים ממתינים ליותר מגליון אחד ויקבלו את כולם ברצף. ` : '')
+      + 'סינון הספקים ומנות השליחה חלים על כל הגליונות יחד. כדי לשלוח רק אחד, לוחצים "השהיה" על האחרים.') : null,
     d.worker?.lastError ? h('div', { class: 'notice bad' }, 'בעיה בשליחה: ' + d.worker.lastError) : null,
     h('div', { class: 'cards' },
       h('div', { class: 'stat' }, h('b', {}, d.dailyLimit ? `${fmt(d.sentToday)} / ${fmt(d.dailyLimit)}` : fmt(d.sentToday)), h('span', {}, 'נשלחו היום' + (d.dailyLimit ? ' מתוך התקרה היומית' : ''))),
@@ -575,6 +582,7 @@ async function queuePage() {
       const only = (d.onlyDomains || []).length > 0; const noMs = !!d.skipMicrosoft; const active = only || noMs;
       const box = h('input', { type: 'text', class: 'ltr', style: 'max-width:340px', placeholder: 'gmail.com, googlemail.com', value: (d.onlyDomains || []).join(', ') });
       const save = (v) => safe(async () => {
+        if (!several(v === '' ? 'ביטול הסינון' : 'שינוי הסינון')) return;
         const r = await api('POST', '/queue/domains', v === 'no-ms' ? { skipMicrosoft: true } : { domains: v === undefined ? box.value : v });
         toast(r.skipMicrosoft ? 'השליחה ממשיכה לכולם חוץ מכתובות של מיקרוסופט' : r.domains.length ? `השליחה מוגבלת ל: ${r.domains.join(', ')}` : 'הסינון בוטל. השליחה ממשיכה לכל הנמענים'); route();
       });
@@ -597,6 +605,7 @@ async function queuePage() {
         h('button', { class: 'primary small', onclick: safe(async () => {
           const v = window.prompt('כמה הודעות להוסיף לשליחה של היום?', String(d.dailyBase));
           if (v === null) return;
+          if (!several('מנת השליחה')) return;
           const n = Math.floor(Number(String(v).replace(/[,\s]/g, '')));
           if (!(n >= 1)) { toast('צריך להקליד מספר חיובי', true); return; }
           await api('POST', '/queue/extra', { count: n }); toast(`נוספו ${fmt(n)} הודעות לשליחה של היום`); route();
