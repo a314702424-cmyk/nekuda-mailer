@@ -1517,6 +1517,28 @@ try {
   }
   step('שליחה לכולם חוץ מכתובות של מיקרוסופט');
 
+  // --- גרסה 0.9.23: אזהרה כששני גליונות נשלחים במקביל ---
+  {
+    const l = (await ok('POST', '/api/lists', { name: 'במקביל' })).id;
+    await ok('POST', '/api/import', { text: 'par1@x.test\npar2@x.test\npar3@x.test', listIds: [l] });
+    const mk = async (subject) => { const c = await ok('POST', '/api/campaigns', { subject }); await ok('PUT', `/api/campaigns/${c.id}`, { subject, preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: defaultDesign(), html: '', listIds: [l] }); return c; };
+    const a = await mk('במקביל א'); const b = await mk('במקביל ב');
+    await ok('POST', '/api/queue/domains', { domains: 'nowhere.test' });
+    await ok('POST', `/api/campaigns/${a.id}/send`, {});
+    assert.equal((await ok('GET', '/api/queue')).pendingInSeveral, 0, 'גליון אחד בשליחה: אין חפיפה');
+    await ok('POST', `/api/campaigns/${b.id}/send`, {});
+    assert.equal((await ok('GET', '/api/queue')).pendingInSeveral, 3, 'שלושה נמענים ממתינים לשני הגליונות');
+    await ok('POST', `/api/campaigns/${b.id}/pause`, {});
+    assert.equal((await ok('GET', '/api/queue')).pendingInSeveral, 0, 'אחרי השהיית אחד מהם אין חפיפה');
+    await ok('POST', '/api/queue/domains', { domains: '' });
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    assert.equal((await ok('GET', `/api/campaigns/${a.id}`)).stats.sent, 3);
+    assert.equal((await ok('GET', `/api/campaigns/${b.id}`)).stats.sent, 0, 'הגליון המושהה לא נשלח');
+    const js = await (await fetch(`${base}/app.js`)).text();
+    assert.ok(js.includes('גליונות נשלחים במקביל') && js.includes("several('מנת השליחה')"));
+  }
+  step('אזהרה כששני גליונות נשלחים במקביל, וגליון מושהה לא נשלח');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
