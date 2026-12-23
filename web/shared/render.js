@@ -92,6 +92,7 @@ export const BLOCK_DEFAULTS = {
   menu: () => ({ type: 'menu', align: 'center', links: [{ label: 'דף הבית', href: 'https://' }, { label: 'צור קשר', href: 'https://' }] }),
   video: () => ({ type: 'video', url: '', thumb: '', caption: 'לצפייה בסרטון' }),
   poll: () => ({ type: 'poll', pid: Math.random().toString(36).slice(2, 10), question: 'מה דעתך על הגליון?', options: ['מצוין', 'טוב', 'אפשר לשפר'] }),
+  langs: () => ({ type: 'langs', yi: 'אויף אידיש', en: 'English', align: 'center' }),
   html: () => ({ type: 'html', html: '<p>קוד HTML חופשי</p>' }),
   footer: () => ({ type: 'footer', html: '<p><a href="{{unsubscribe_url}}">להסרה מרשימת התפוצה</a></p>' }),
 };
@@ -237,6 +238,15 @@ function renderBlock(b, s) {
     }
     case 'html':
       return `<tr><td class="pad txt" style="${pad}${base}font-size:${s.fontSize}px;line-height:1.6;">${b.html || ''}</td></tr>`;
+    case 'langs': {
+      // כפתורי מעבר לתרגום. מופיע רק כפתור של שפה שהתרגום שלה אושר (בעורך מוצגים שניהם)
+      const urls = s.langUrls || {};
+      const fg = color(b.color, s.link);
+      const btns = [['yi', 'rtl'], ['en', 'ltr']].filter(([l]) => urls[l] && String(b[l] || '').trim())
+        .map(([l, d]) => `<a href="${esc(urls[l])}" dir="${d}" style="display:inline-block;margin:3px 5px;padding:6px 16px;border:1px solid ${fg};border-radius:99px;font-family:${s.font};font-size:14px;font-weight:bold;color:${fg};text-decoration:none;">${esc(b[l])}</a>`);
+      if (!btns.length) return '';
+      return `<tr><td class="pad" align="${alignOf(b.align, 'center')}" style="padding:8px 18px;text-align:${alignOf(b.align, 'center')};">${btns.join('')}</td></tr>`;
+    }
     case 'footer':
       return `<tr><td class="pad" align="center" style="${pad}font-family:${s.font};font-size:13px;line-height:1.6;color:#6b7280;text-align:center;">${inlineRich(b.html, { ...s, link: '#6b7280' })}</td></tr>`;
     default:
@@ -263,7 +273,7 @@ function renderOne(b, s, synced, depth = 0, mark = '') {
   return row;
 }
 
-export function renderDesign(design, { subject = '', preheader = '', synced = null, editor = false } = {}) {
+export function renderDesign(design, { subject = '', preheader = '', synced = null, editor = false, langs = null, lang = '' } = {}) {
   const d = design && design.settings ? design : defaultDesign();
   const s = { ...defaultDesign().settings, ...d.settings };
   s.width = num(s.width, 600, 320, 800);
@@ -271,6 +281,7 @@ export function renderDesign(design, { subject = '', preheader = '', synced = nu
   s.bg = color(s.bg, '#eef0f4'); s.contentBg = color(s.contentBg, '#ffffff');
   s.color = color(s.color, '#1a1a1a'); s.link = color(s.link, '#1b4fd8');
   s.dir = s.dir === 'ltr' ? 'ltr' : 'rtl';
+  s.langUrls = langs;
   s.btnBg = color(s.btnBg, '#1b4fd8'); s.btnColor = color(s.btnColor, '#ffffff'); s.btnRadius = num(s.btnRadius, 6, 0, 40);
   const mfs = num(s.mobileFontSize, 0, 0, 30);
   s.font = fontOk(s.font, FONTS[0][0]);
@@ -281,7 +292,7 @@ export function renderDesign(design, { subject = '', preheader = '', synced = nu
   const pre = preheader
     ? `<div style="display:none;max-height:0;overflow:hidden;opacity:0;font-size:1px;line-height:1px;color:${s.bg};">${esc(preheader)}${'&#847;&zwnj;&nbsp;'.repeat(70)}</div>` : '';
   const out = `<!DOCTYPE html>
-<html lang="${s.dir === 'rtl' ? 'he' : 'en'}" dir="${s.dir}">
+<html lang="${lang || (s.dir === 'rtl' ? 'he' : 'en')}" dir="${s.dir}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
