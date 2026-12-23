@@ -1581,6 +1581,123 @@ try {
   }
   step('תבניות גליון: מבנה קבוע, ברירת מחדל לגליון חדש וניהול');
 
+  // --- גרסה 0.9.25: תרגום הגליון לאידיש ולאנגלית, הגהה, אישור ודף מתורגם ---
+  {
+    const httpT = await import('node:http');
+    const { segments, translateDesign, segKey, langButtons } = await import('../web/shared/translate.js');
+    let breakOnce = false; const asked = [];
+    const fakeT = httpT.createServer((req, res) => {
+      let raw = ''; req.on('data', (ch) => { raw += ch; });
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json');
+        if (req.method === 'GET') return res.end(JSON.stringify({ models: [{ name: 'models/gemini-3.8-flash', displayName: 'Flash', supportedGenerationMethods: ['generateContent'] }] }));
+        const body = JSON.parse(raw);
+        const tag = /Yiddish/.test(JSON.stringify(body.systemInstruction || '')) ? 'YI' : 'EN';
+        const items = JSON.parse(body.contents[0].parts[0].text);
+        asked.push({ tag, n: items.length });
+        let out = items.map((x) => x.replace(/[\u05d0-\u05ea][\u05d0-\u05ea"']*/g, tag));
+        if (breakOnce && items.length > 1) { breakOnce = false; out = out.slice(1); }
+        res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: '```json\n' + JSON.stringify(out) + '\n```' }] }, finishReason: 'STOP' }] }));
+      });
+    });
+    process.env.GEMINI_BASE = `http://127.0.0.1:${await listen(fakeT)}`;
+    try {
+      const l = (await ok('POST', '/api/lists', { name: 'תרגום' })).id;
+      await ok('POST', '/api/import', { text: 'tr1@x.test', listIds: [l] });
+      const sb = await ok('POST', '/api/blocks', { name: 'תחתית משותפת', block: { type: 'footer', html: '<p>תחתית <a href="{{unsubscribe_url}}">להסרה</a></p>' }, synced: true });
+      const mkDesign = (first = 'שלום לכולם') => { const d = defaultDesign(); d.blocks = [{ type: 'langs', yi: 'אויף אידיש', en: 'English', align: 'center' }, { type: 'heading', text: 'כותרת הגליון', align: 'right' },
+        { type: 'text', html: `<p style="text-align: right;">${first} <b>מודגש</b> {{first_name}}</p><p style="text-align:center">*</p>` }, { type: 'button', text: 'לחצו כאן', href: 'https://example.test/x' }, { type: 'divider' }, { type: 'synced', ref: sb.id }]; return d; };
+      const c = await ok('POST', '/api/campaigns', { mode: 'blocks', template: 'blank' });
+      const put = (design) => ok('PUT', `/api/campaigns/${c.id}`, { subject: 'גליון לתרגום', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design, html: '', listIds: [l] });
+      await put(mkDesign());
+      // פירוק לקטעים: רק מה שיש בו מילים, כולל בלוק מסונכרן, בלי כפתורי השפה ובלי הכוכבית
+      const segs = segments(mkDesign(), { [sb.id]: { type: 'footer', html: '<p>תחתית <a href="{{unsubscribe_url}}">להסרה</a></p>' } });
+      assert.deepEqual(segs.map((x) => x.where), ['כותרת', 'טקסט', 'כפתור', 'תחתית']);
+      assert.equal(segKey('א'), segKey('א')); assert.notEqual(segKey('א'), segKey('ב'));
+      assert.deepEqual(langButtons(mkDesign()), ['yi', 'en']);
+      let all = await ok('GET', `/api/campaigns/${c.id}/translations`);
+      assert.deepEqual(all.hasButtons, ['yi', 'en']); assert.equal(all.problems.length, 2); assert.equal(all.langs[0].total, 4);
+      assert.equal((await call('POST', `/api/campaigns/${c.id}/send`, {})).status, 409, 'אי אפשר לשלוח כשיש כפתורי שפה בלי תרגום');
+      // בלי מפתח AI: הודעה ברורה. עם מפתח: תרגום אוטומטי
+      assert.equal((await call('POST', `/api/campaigns/${c.id}/translations/en/auto`, { all: true })).status, 400);
+      await ok('PUT', '/api/settings', { aiKey: 'good-key', aiModel: '' });
+      let en = await ok('POST', `/api/campaigns/${c.id}/translations/en/auto`, { all: true });
+      assert.deepEqual([en.done, en.missing, en.status, en.subject], [4, 0, 'draft', 'EN EN']);
+      breakOnce = true; // תשובה במבנה שבור לקבוצה: המערכת מתרגמת קטע קטע
+      const yi = await ok('POST', `/api/campaigns/${c.id}/translations/yi/auto`, { all: true });
+      assert.deepEqual([yi.missing, yi.status], [0, 'draft']);
+      assert.ok(asked.filter((a) => a.tag === 'YI' && a.n === 1).length >= 4, 'אחרי תשובה שבורה מתרגמים קטע קטע');
+      let st = await ok('GET', `/api/campaigns/${c.id}/translations/en`);
+      assert.equal(st.segs[1].text, '<p style="text-align: right;">EN EN <b>EN</b> {{first_name}}</p><p style="text-align:center">*</p>', 'תגים, עיצוב ותגי מיזוג נשמרים');
+      assert.equal(st.url, '', 'תרגום שלא אושר לא מקבל כתובת');
+      const tok = (lang) => app.db.get('SELECT token FROM translations WHERE campaign_id=? AND lang=?', c.id, lang).token;
+      assert.equal((await fetch(`${base}/t/${tok('en')}`)).status, 404, 'תרגום שלא אושר לא מוצג לציבור');
+      assert.equal((await call('POST', `/api/campaigns/${c.id}/send`, {})).status, 409, 'תרגום שלא אושר חוסם שליחה');
+      // הגהה: תיקון קטע, נושא, ואישור
+      st = await ok('PUT', `/api/campaigns/${c.id}/translations/en`, { subject: 'Weekly issue', segs: { [st.segs[0].k]: 'The <script>x</script>Title', [st.segs[2].k]: 'Click here' }, approve: true });
+      assert.deepEqual([st.status, st.segs[0].text, st.segs[2].text, st.subject], ['approved', 'The Title', 'Click here', 'Weekly issue']);
+      assert.match(st.url, /\/t\/[a-f0-9]{24}$/);
+      await ok('PUT', `/api/campaigns/${c.id}/translations/yi`, { approve: true });
+      assert.equal((await ok('GET', `/api/campaigns/${c.id}/translations`)).problems.length, 0);
+      // הדף המתורגם: כיוון, שפה, יישור הפוך באנגלית, סרגל שפות, בלי כפתורי השפה ובלי העברית
+      const page = await (await fetch(`${base}/t/${tok('en')}`)).text();
+      assert.ok(/<html lang="en" dir="ltr">/.test(page) && page.includes('<title>Weekly issue</title>'));
+      assert.ok(page.includes('The Title') && page.includes('Click here') && page.includes('EN <a'), 'גם הבלוק המסונכרן מתורגם');
+      assert.ok(page.includes('text-align:left;">EN EN <b>EN</b>') && page.includes('text-align:left;color'), 'היישור מתהפך באנגלית');
+      assert.ok(!page.includes('כותרת הגליון') && !page.includes('אויף אידיש</a></td>') && !page.includes('{{'));
+      assert.ok(page.includes(`/t/${tok('en')}/he`) && page.includes(`/t/${tok('yi')}`) && page.includes('noindex'));
+      const yiPage = await (await fetch(`${base}/t/${tok('yi')}`)).text();
+      assert.ok(/<html lang="yi" dir="rtl">/.test(yiPage) && yiPage.includes('text-align: right;">YI YI'));
+      const he = await (await fetch(`${base}/t/${tok('en')}/he`)).text();
+      assert.ok(he.includes('כותרת הגליון') && he.includes(`/t/${tok('en')}"`) && he.includes(`/t/${tok('yi')}"`), 'בדף העברי יש כפתורים לשתי השפות');
+      assert.equal((await fetch(`${base}/t/${'0'.repeat(24)}`)).status, 404);
+      // הגליון השתנה אחרי התרגום: הקטע החדש חסר, השאר נשמרים, והשליחה נחסמת עד השלמה
+      await put(mkDesign('טקסט שונה לגמרי'));
+      all = await ok('GET', `/api/campaigns/${c.id}/translations`);
+      assert.deepEqual(all.langs.map((x) => [x.lang, x.missing, x.status]), [['yi', 1, 'approved'], ['en', 1, 'approved']]);
+      assert.equal(all.problems.length, 2);
+      assert.equal((await call('PUT', `/api/campaigns/${c.id}/translations/en`, { approve: true })).status, 409);
+      await ok('POST', `/api/campaigns/${c.id}/translations/en/auto`, {});
+      await ok('POST', `/api/campaigns/${c.id}/translations/yi/auto`, {});
+      st = await ok('GET', `/api/campaigns/${c.id}/translations/en`);
+      assert.deepEqual([st.missing, st.segs[0].text, st.status], [0, 'The Title', 'draft'], 'השלמת חסרים שומרת תיקוני הגהה, ודורשת אישור מחדש');
+      assert.equal((await call('POST', `/api/campaigns/${c.id}/send`, {})).status, 409);
+      await ok('PUT', `/api/campaigns/${c.id}/translations/en`, { approve: true });
+      await ok('PUT', `/api/campaigns/${c.id}/translations/yi`, { approve: true });
+      // גליון שכבר בשליחה: השלמת קטעים לא מבטלת את האישור, כדי שהדף לא ייעלם לנמענים
+      // (נבדק בהמשך, אחרי השליחה)
+      // שליחה: המייל כולל את שני הכפתורים, והקישורים שלהם נספרים כמו כל קישור
+      await ok('POST', `/api/campaigns/${c.id}/send`, {});
+      const before = received.length;
+      for (let i = 0; i < 3; i++) await app.worker.tick();
+      const mail = decodeParts(received.slice(before).find((m) => m.data.includes('tr1@x.test')).data).join('\n');
+      assert.ok(mail.includes('>אויף אידיש</a>') && mail.includes('>English</a>'));
+      const links = app.db.all('SELECT url FROM links WHERE campaign_id=?', c.id).map((r) => r.url);
+      assert.ok(links.some((u) => u.endsWith(`/t/${tok('en')}`)) && links.some((u) => u.endsWith(`/t/${tok('yi')}`)));
+      // תיקון הגהה אחרי השליחה מופיע מיד בדף, והתרגום נשאר מאושר. ביטול אישור מסיר את הדף
+      st = await ok('PUT', `/api/campaigns/${c.id}/translations/en`, { segs: { [st.segs[0].k]: 'Fixed title' } });
+      assert.equal(st.status, 'approved');
+      assert.ok((await (await fetch(`${base}/t/${tok('en')}`)).text()).includes('Fixed title'));
+      await ok('PUT', `/api/campaigns/${c.id}/translations/en`, { unapprove: true });
+      assert.equal((await fetch(`${base}/t/${tok('en')}`)).status, 404);
+      // כפתור של שפה בלי תרגום מאושר לא מוצג; בלי בלוק כפתורים אין חסימה
+      const one = renderDesign(mkDesign(), { langs: { yi: 'https://x.test/t/1' } });
+      assert.ok(one.includes('>אויף אידיש</a>') && !one.includes('>English</a>'));
+      assert.ok(!renderDesign(mkDesign(), {}).includes('אויף אידיש'));
+      const c2 = await ok('POST', '/api/campaigns', { mode: 'blocks', template: 'blank' });
+      assert.deepEqual((await ok('GET', `/api/campaigns/${c2.id}/translations`)).problems, []);
+      const flipped = translateDesign({ settings: {}, blocks: [{ type: 'heading', text: 'א' }, { type: 'text', html: '<p>ב</p>', align: 'left' }] }, null, {}, 'en');
+      assert.deepEqual([flipped.settings.dir, flipped.blocks[0].align, flipped.blocks[1].align], ['ltr', 'left', 'right']);
+      assert.equal(translateDesign({ settings: {}, blocks: [{ type: 'heading', text: 'א' }] }, null, {}, 'yi').settings.dir, 'rtl');
+      await ok('DELETE', `/api/campaigns/${c.id}/translations/yi`);
+      assert.equal((await ok('GET', `/api/campaigns/${c.id}/translations`)).langs[0].exists, false);
+      const js = await (await fetch(`${base}/app.js`)).text(); const bj = await (await fetch(`${base}/builder.js`)).text();
+      assert.ok(js.includes('translationsDialog') && js.includes('proofreadDialog') && bj.includes('כפתורי שפה'));
+      assert.equal((await fetch(`${base}/shared/translate.js`)).status, 200);
+    } finally { delete process.env.GEMINI_BASE; fakeT.close(); await ok('PUT', '/api/settings', { clearAiKey: true, aiKey: '', aiModel: '' }); }
+  }
+  step('תרגום לאידיש ולאנגלית: תרגום אוטומטי, הגהה, אישור, דף מתורגם וכפתורי שפה');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
