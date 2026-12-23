@@ -695,17 +695,58 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
   }, { bodyLimit: 1024 * 1024 });
   api('DELETE', '/blocks/:id', ({ res, params }) => { db.run('DELETE FROM saved_blocks WHERE id=?', int(params.id)); json(res, { ok: true }); });
 
+  // ---------- תבניות גליון: מבנה קבוע (כותרת, תחתית וכל מה שלא מתחלף) שממנו נפתח גליון חדש ----------
+  const tplDesign = (r) => { try { const d = JSON.parse(r.design); return d && Array.isArray(d.blocks) ? d : null; } catch { return null; } };
+  const tplOut = (r, full = false) => { const d = tplDesign(r); return { id: r.id, name: r.name, isDefault: !!r.is_default, updatedAt: r.updated_at, blocks: d ? d.blocks.length : 0, ...(full ? { design: d } : {}) }; };
+  const getTpl = (id) => { const r = db.get('SELECT * FROM templates WHERE id=?', int(id)); need(r, 'התבנית לא נמצאה', 404); return r; };
+  const goodDesign = (d) => d && typeof d === 'object' && Array.isArray(d.blocks) && d.blocks.length <= 200 && d.blocks.every((b) => b && typeof b === 'object' && b.type);
+  api('GET', '/templates', ({ res }) => json(res, db.all('SELECT * FROM templates ORDER BY is_default DESC, name').map((r) => tplOut(r))));
+  api('GET', '/templates/:id', ({ res, params }) => json(res, tplOut(getTpl(params.id), true)));
+  api('POST', '/templates', ({ res, body }) => {
+    const name = str(body.name, 100).trim();
+    need(name, 'חסר שם לתבנית');
+    need(goodDesign(body.design), 'התבנית לא תקינה');
+    const id = db.tx(() => {
+      if (body.isDefault) db.run('UPDATE templates SET is_default=0');
+      return Number(db.run('INSERT INTO templates(name, design, is_default, updated_at) VALUES(?,?,?,?)', name, JSON.stringify(body.design), body.isDefault ? 1 : 0, now()).lastInsertRowid);
+    });
+    json(res, { id });
+  }, { bodyLimit: 2 * 1024 * 1024 });
+  api('PUT', '/templates/:id', ({ res, body, params }) => {
+    const t = getTpl(params.id);
+    need(body.design === undefined || goodDesign(body.design), 'התבנית לא תקינה');
+    need(body.name === undefined || str(body.name, 100).trim(), 'חסר שם לתבנית');
+    db.tx(() => {
+      if (body.isDefault === true) db.run('UPDATE templates SET is_default=0');
+      db.run('UPDATE templates SET name=?, design=?, is_default=?, updated_at=? WHERE id=?',
+        body.name === undefined ? t.name : str(body.name, 100).trim(), body.design === undefined ? t.design : JSON.stringify(body.design),
+        body.isDefault === undefined ? t.is_default : (body.isDefault ? 1 : 0), now(), t.id);
+    });
+    json(res, { ok: true });
+  }, { bodyLimit: 2 * 1024 * 1024 });
+  api('DELETE', '/templates/:id', ({ res, params }) => { db.run('DELETE FROM templates WHERE id=?', int(params.id)); json(res, { ok: true }); });
+  /** העיצוב שממנו נפתח גליון חדש: תבנית שנבחרה, אחרת תבנית ברירת המחדל, אחרת גליון ריק רגיל. */
+  const startDesign = (body) => {
+    if (body.mode === 'html') return { design: newDesign(body.template), from: null };
+    const row = body.templateId ? getTpl(body.templateId) : (!body.template ? db.get('SELECT * FROM templates WHERE is_default=1 ORDER BY id LIMIT 1') : null);
+    const d = row && tplDesign(row);
+    if (!d) return { design: newDesign(body.template === 'blank' ? undefined : body.template), from: null };
+    d.settings = { ...defaultDesign().settings, ...(d.settings || {}), utm: '' };
+    return { design: d, from: row.name };
+  };
+
   // ---------- גליונות ----------
   const getCampaign = (id) => { const c = db.get('SELECT * FROM campaigns WHERE id=?', int(id)); need(c, 'הגליון לא נמצא', 404); return c; };
 
   api('GET', '/campaigns', ({ res }) => json(res, db.all('SELECT * FROM campaigns ORDER BY id DESC LIMIT 300').map((c) => campaignOut(db, c))));
   api('POST', '/campaigns', ({ res, body }) => {
     const s = db.settings();
+    const start = startDesign(body);
     const t = now();
     const r = db.run(`INSERT INTO campaigns(subject, from_name, from_email, reply_to, mode, design, html, created_at, updated_at)
       VALUES(?,?,?,?,?,?,?,?,?)`, str(body.subject) || 'גליון חדש', s.fromName, s.fromEmail, s.replyTo,
-    body.mode === 'html' ? 'html' : 'blocks', JSON.stringify(newDesign(body.template)), '', t, t);
-    json(res, { id: Number(r.lastInsertRowid) });
+    body.mode === 'html' ? 'html' : 'blocks', JSON.stringify(start.design), '', t, t);
+    json(res, { id: Number(r.lastInsertRowid), template: start.from });
   });
   api('GET', '/campaigns/:id', ({ res, params }) => json(res, campaignOut(db, getCampaign(params.id), true)));
   api('PUT', '/campaigns/:id', ({ res, body, params }) => {
