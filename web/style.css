@@ -181,3 +181,12 @@ pre.code{direction:ltr;text-align:left;background:#f4f6fa;border:1px solid var(-
 
 /* גרסה 0.9.18 */
 .newver{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:9999;background:#fff8e1;border:1px solid #e0b100;border-radius:10px;padding:10px 16px;box-shadow:0 6px 24px rgba(0,0,0,.18);display:flex;gap:12px;align-items:center;font-weight:600}
+
+.fixbox{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);cursor:pointer;white-space:nowrap;padding:2px 7px;border:1px solid var(--line);border-radius:99px;background:#fff}
+.fixbox input{width:auto;margin:0}
+.fixbox.on{color:#1d4ed8;border-color:#93b4f5;background:#eef4ff;font-weight:bold}
+.block.fixed{border-inline-start:4px solid #5b8def}
+.tpl-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 0;border-bottom:1px solid var(--line)}
+.tpl-row:last-child{border-bottom:0}
+.pickline{display:flex;gap:8px;align-items:flex-start;color:var(--ink);font-size:14px;margin:0;cursor:pointer}
+.pickline input{width:auto;margin-top:3px;flex:none}

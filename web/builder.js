@@ -502,7 +502,7 @@ export async function mountBuilder(container, design, opts) {
         notify('הבלוק נשמר');
       }) : null;
       const isOpen = openSet.has(b);
-      return h('section', { class: 'block' + (b.hideMobile || b.hideDesktop || b.onlyList ? ' partial' : '') + (isOpen ? ' open' : ''),
+      return h('section', { class: 'block' + (b.hideMobile || b.hideDesktop || b.onlyList ? ' partial' : '') + (b.fixed ? ' fixed' : '') + (isOpen ? ' open' : ''),
         ondragover: (e) => { if (dragFrom !== null && dragFrom !== i) { e.preventDefault(); e.currentTarget.classList.add('drop'); } },
         ondragleave: (e) => e.currentTarget.classList.remove('drop'),
         ondrop: (e) => {
@@ -514,7 +514,9 @@ export async function mountBuilder(container, design, opts) {
           drawBlocks(); changed();
         } },
         h('header', { draggable: true, title: 'גרור כדי לשנות מיקום', ondragstart: (e) => { dragFrom = i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); },
-          ondragend: () => { dragFrom = null; list.querySelectorAll('.drop').forEach((el) => el.classList.remove('drop')); } }, h('span', { class: 'grip' }, '⠿'), h('b', { class: 'ttl', title: isOpen ? 'סגירה' : 'פתיחה לעריכה', onclick: () => { if (isOpen) openSet.delete(b); else openSet.add(b); drawBlocks(); } }, (isOpen ? '▾ ' : '◂ ') + title, isOpen ? null : h('span', { class: 'sum' }, summary(b))), b.hideMobile ? h('span', { class: 'tag' }, 'מחשב בלבד') : null, b.hideDesktop ? h('span', { class: 'tag' }, 'נייד בלבד') : null,
+          ondragend: () => { dragFrom = null; list.querySelectorAll('.drop').forEach((el) => el.classList.remove('drop')); } }, h('span', { class: 'grip' }, '⠿'), h('b', { class: 'ttl', title: isOpen ? 'סגירה' : 'פתיחה לעריכה', onclick: () => { if (isOpen) openSet.delete(b); else openSet.add(b); drawBlocks(); } }, (isOpen ? '▾ ' : '◂ ') + title, isOpen ? null : h('span', { class: 'sum' }, summary(b))), h('label', { class: 'fixbox' + (b.fixed ? ' on' : ''), title: 'בלוק קבוע: חלק מהמבנה שלא מתחלף (כותרת, תחתית וכדומה). בשמירה כתבנית נשמרים הבלוקים שסומנו כך', onclick: (e) => e.stopPropagation() },
+            h('input', { type: 'checkbox', checked: !!b.fixed, onchange: (e) => { if (e.target.checked) b.fixed = true; else delete b.fixed; drawBlocks(); changed(); } }), 'קבוע'),
+          b.hideMobile ? h('span', { class: 'tag' }, 'מחשב בלבד') : null, b.hideDesktop ? h('span', { class: 'tag' }, 'נייד בלבד') : null,
           tool('▲', 'העבר למעלה', () => move(-1)), tool('▼', 'העבר למטה', () => move(1)),
           tool('שכפל', 'שכפול הבלוק', () => { design.blocks.splice(i + 1, 0, clone(b)); drawBlocks(); changed(); }), saveBtn,
           tool('מחק', 'מחיקת הבלוק', () => { design.blocks.splice(i, 1); drawBlocks(); changed(); }, 'small danger')),

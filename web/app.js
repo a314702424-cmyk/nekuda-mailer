@@ -158,16 +158,83 @@ async function dashboardPage() {
 
 // ---------- גליונות ----------
 async function campaignsPage() {
-  const rows = await api('GET', '/campaigns');
-  const create = (mode, template) => safe(async () => { const r = await api('POST', '/campaigns', { mode, template }); location.hash = `#/campaign/${r.id}`; });
+  const [rows, templates] = await Promise.all([api('GET', '/campaigns'), api('GET', '/templates').catch(() => [])]);
+  const create = (mode, template, templateId) => safe(async () => {
+    const r = await api('POST', '/campaigns', { mode, template, templateId });
+    if (r.template) toast(`הגליון נפתח מהתבנית "${r.template}"`);
+    location.hash = `#/campaign/${r.id}`;
+  });
+  const def = templates.find((t) => t.isDefault);
+  const pick = templates.length ? h('select', { title: 'פתיחת גליון חדש מתבנית שמורה', style: 'width:auto', onchange: (e) => { const v = Number(e.target.value); e.target.value = ''; if (v) create('blocks', undefined, v)(); } },
+    h('option', { value: '' }, 'גליון מתבנית שמורה…'), templates.map((t) => h('option', { value: t.id }, t.name + (t.isDefault ? ' (ברירת מחדל)' : '')))) : null;
   shell([
     h('div', { class: 'bar' }, h('h1', {}, 'גליונות'),
       isAdmin() ? h('button', { onclick: legacyImport }, 'ייבוא מהמערכת הישנה') : null,
-      can('campaigns.edit') ? [h('button', { onclick: create('html') }, 'גליון מ-HTML מוכן'), h('button', { title: 'טקסט פשוט בלי עיצוב כבד', onclick: create('blocks', 'letter') }, 'מכתב אישי'),
+      can('campaigns.edit') ? [h('button', { onclick: () => templatesDialog() }, 'ניהול תבניות'),
+        h('button', { onclick: create('html') }, 'גליון מ-HTML מוכן'), h('button', { title: 'טקסט פשוט בלי עיצוב כבד', onclick: create('blocks', 'letter') }, 'מכתב אישי'),
         h('button', { title: 'כותרת, דבר המערכת, מדורים וקריאה לפעולה', onclick: create('blocks', 'newsletter') }, 'תבנית גליון מלא'),
-        h('button', { class: 'primary', onclick: create('blocks') }, 'גליון חדש')] : null),
+        pick,
+        def ? h('button', { title: 'גליון ריק, בלי המבנה הקבוע', onclick: create('blocks', 'blank') }, 'גליון ריק') : null,
+        h('button', { class: 'primary', title: def ? `נפתח עם המבנה הקבוע "${def.name}"` : 'גליון ריק. אפשר לקבוע מבנה קבוע ב"ניהול תבניות"', onclick: create('blocks') }, 'גליון חדש')] : null),
+    def ? h('p', { class: 'muted small-note' }, `גליון חדש נפתח עם המבנה הקבוע "${def.name}". לשינוי: "ניהול תבניות".`) : null,
     campaignTable(rows),
   ]);
+}
+
+// ---------- תבניות גליון (מבנה קבוע) ----------
+async function templatesDialog() {
+  const box = h('div', { style: 'min-width:min(560px,88vw)' });
+  const draw = async () => {
+    const list = await api('GET', '/templates');
+    const act = (label, fn, cls = 'small') => h('button', { class: cls, onclick: safe(async () => { await fn(); await draw(); }) }, label);
+    box.replaceChildren(
+      h('p', { class: 'muted' }, 'תבנית היא מבנה קבוע של גליון: כותרת עליונה, תחתית וכל מה שלא מתחלף. יוצרים אותה מתוך גליון: מסמנים "קבוע" בבלוקים הרלוונטיים ולוחצים "שמירה כתבנית" בראש מסך העריכה.'),
+      list.length ? h('div', {}, list.map((t) => h('div', { class: 'tpl-row' },
+        h('b', { class: 'grow' }, t.name, t.isDefault ? h('span', { class: 'tag', style: 'margin-inline-start:8px' }, 'כך נפתח כל גליון חדש') : null,
+          h('span', { class: 'muted small-note', style: 'font-weight:normal;margin-inline-start:8px' }, `${fmt(t.blocks)} בלוקים · עודכנה ${date(t.updatedAt)}`)),
+        h('button', { class: 'small primary', onclick: safe(async () => { const r = await api('POST', '/campaigns', { mode: 'blocks', templateId: t.id }); box.closest('dialog').close(); location.hash = `#/campaign/${r.id}`; }) }, 'גליון חדש מהתבנית'),
+        t.isDefault ? act('ביטול ברירת המחדל', () => api('PUT', `/templates/${t.id}`, { isDefault: false })) : act('קבע כברירת מחדל', () => api('PUT', `/templates/${t.id}`, { isDefault: true })),
+        act('שינוי שם', async () => { const n = window.prompt('שם התבנית:', t.name); if (n && n.trim()) await api('PUT', `/templates/${t.id}`, { name: n.trim() }); }),
+        act('מחיקה', async () => { if (window.confirm(`למחוק את התבנית "${t.name}"? גליונות שכבר נפתחו ממנה לא ישתנו.`)) await api('DELETE', `/templates/${t.id}`); }, 'small danger'))))
+        : h('p', { class: 'notice' }, 'עדיין אין תבניות שמורות.'));
+  };
+  await draw();
+  dialog('ניהול תבניות', box, (close) => [h('button', { onclick: () => { close(); if (location.hash === '#/campaigns') route(); } }, 'סגירה')]);
+}
+
+/** שמירת הגליון הפתוח כתבנית: רק הבלוקים שסומנו "קבוע", או הגליון כולו. */
+async function saveTemplateDialog(design) {
+  const list = await api('GET', '/templates');
+  const fixedCount = design.blocks.filter((b) => b.fixed).length;
+  const name = h('input', { type: 'text', placeholder: 'למשל: גליון שבועי', value: '' });
+  const target = h('select', {}, h('option', { value: '' }, 'תבנית חדשה'), list.map((t) => h('option', { value: t.id }, `עדכון התבנית "${t.name}"`)));
+  target.onchange = () => { const t = list.find((x) => String(x.id) === target.value); name.value = t ? t.name : ''; isDef.checked = t ? t.isDefault : !list.some((x) => x.isDefault); };
+  const onlyFixed = h('input', { type: 'radio', name: 'tplwhat', checked: fixedCount > 0, disabled: !fixedCount });
+  const whole = h('input', { type: 'radio', name: 'tplwhat', checked: !fixedCount });
+  const isDef = h('input', { type: 'checkbox', checked: !list.some((x) => x.isDefault) });
+  dialog('שמירה כתבנית', h('div', { style: 'min-width:min(480px,86vw)' },
+    list.length ? field('לאן לשמור', target) : null,
+    field('שם התבנית', name),
+    h('div', { style: 'margin:12px 0;display:grid;gap:8px' },
+      h('label', { class: 'pickline' }, onlyFixed, h('span', {}, fixedCount ? `רק הבלוקים שסומנו "קבוע" (${fixedCount}). במקום שאר התוכן יישאר בלוק טקסט ריק לכתיבה` : 'רק הבלוקים שסומנו "קבוע" (לא סומן אף בלוק)')),
+      h('label', { class: 'pickline' }, whole, h('span', {}, `כל הגליון כמו שהוא (${design.blocks.length} בלוקים)`)),
+      h('label', { class: 'pickline', style: 'margin-top:6px' }, isDef, h('span', {}, 'כך ייפתח כל גליון חדש (ברירת מחדל)'))),
+    h('p', { class: 'muted small-note' }, 'העיצוב הכללי (רוחב, צבעים, גופן) נשמר יחד עם התבנית. שינוי בתבנית לא משנה גליונות שכבר נפתחו ממנה.')), (close) => [
+    h('button', { onclick: close }, 'ביטול'),
+    h('button', { class: 'primary', onclick: safe(async () => {
+      if (!name.value.trim()) { toast('צריך לתת שם לתבנית', true); return; }
+      const copy = JSON.parse(JSON.stringify(design));
+      if (onlyFixed.checked) {
+        const out = []; let gap = -1;
+        for (const b of copy.blocks) { if (b.fixed) out.push(b); else if (gap < 0) gap = out.length; }
+        if (gap >= 0) out.splice(gap, 0, { type: 'text', html: '<p>כאן כותבים את תוכן הגליון</p>' });
+        copy.blocks = out;
+      }
+      if (copy.settings) delete copy.settings.utm;
+      const bodyOut = { name: name.value.trim(), design: copy, isDefault: isDef.checked };
+      if (target.value) await api('PUT', `/templates/${target.value}`, bodyOut); else await api('POST', '/templates', bodyOut);
+      close(); toast(isDef.checked ? 'התבנית נשמרה. מעכשיו כל גליון חדש נפתח איתה' : 'התבנית נשמרה');
+    }) }, 'שמירה')]);
 }
 
 function issueList(result) {
@@ -405,7 +472,7 @@ async function campaignPage(id) {
 
   shell([
     h('div', { class: 'bar' }, h('h1', {}, 'עריכת גליון'), saveState, tag(CAMP_STATUS, c.status), modeBtn,
-      h('button', { onclick: versions }, 'גרסאות'), h('button', { onclick: aiDialog }, '✨ עוזר AI'), h('button', { onclick: fullPreview }, 'תצוגה מלאה'), h('button', { onclick: downloadPdf }, 'הורד כ-PDF'), h('button', { onclick: runCheck }, 'בדיקה'),
+      h('button', { onclick: versions }, 'גרסאות'), mode === 'blocks' && !sentMode ? h('button', { title: 'שמירת המבנה הקבוע (הבלוקים שסומנו "קבוע") כתבנית לגליונות הבאים', onclick: safe(async () => { if (mode !== 'blocks') { toast('תבנית נשמרת מתוך בונה הבלוקים', true); return; } await saveTemplateDialog(design); }) }, 'שמירה כתבנית') : null, h('button', { onclick: aiDialog }, '✨ עוזר AI'), h('button', { onclick: fullPreview }, 'תצוגה מלאה'), h('button', { onclick: downloadPdf }, 'הורד כ-PDF'), h('button', { onclick: runCheck }, 'בדיקה'),
       sentMode ? null : h('button', { onclick: sendTest }, 'שליחת בדיקה'), h('button', { class: sentMode ? 'primary' : '', onclick: safe(() => save(false, true)) }, sentMode ? 'שמירת הגרסה לארכיון' : 'שמירה'),
       sentMode ? h('a', { class: 'btn', href: `#/stats/${id}` }, 'חזרה לנתונים')
       : c.auto ? h('a', { class: 'btn primary', href: '#/automations' }, 'לאוטומציות')
