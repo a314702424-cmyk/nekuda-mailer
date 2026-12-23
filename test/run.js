@@ -1539,6 +1539,48 @@ try {
   }
   step('אזהרה כששני גליונות נשלחים במקביל, וגליון מושהה לא נשלח');
 
+  // --- גרסה 0.9.24: תבניות גליון (מבנה קבוע) ---
+  {
+    const fixedDesign = () => { const d = defaultDesign(); d.settings.bg = '#101010'; d.blocks = [{ type: 'heading', text: 'כותרת קבועה', fixed: true }, { type: 'text', html: '<p>כאן כותבים</p>' }, { type: 'footer', text: 'תחתית קבועה', fixed: true }]; return d; };
+    assert.deepEqual(await ok('GET', '/api/templates'), []);
+    assert.equal((await call('POST', '/api/templates', { name: '', design: fixedDesign() })).status, 400);
+    assert.equal((await call('POST', '/api/templates', { name: 'שבורה', design: { blocks: 'x' } })).status, 400);
+    const t1 = await ok('POST', '/api/templates', { name: 'שבועי', design: fixedDesign(), isDefault: true });
+    const t2 = await ok('POST', '/api/templates', { name: 'מיוחד', design: { ...fixedDesign(), blocks: [{ type: 'heading', text: 'מיוחד', fixed: true }] }, isDefault: true });
+    let list = await ok('GET', '/api/templates');
+    assert.deepEqual(list.map((t) => [t.name, t.isDefault, t.blocks]), [['מיוחד', true, 1], ['שבועי', false, 3]], 'רק תבנית אחת היא ברירת מחדל');
+    await ok('PUT', `/api/templates/${t1.id}`, { isDefault: true });
+    // גליון חדש רגיל נפתח עם ברירת המחדל, כולל העיצוב הכללי והסימון "קבוע"
+    let c = await ok('POST', '/api/campaigns', { mode: 'blocks' });
+    assert.equal(c.template, 'שבועי');
+    let full = await ok('GET', `/api/campaigns/${c.id}`);
+    assert.deepEqual(full.design.blocks.map((b) => [b.type, !!b.fixed]), [['heading', true], ['text', false], ['footer', true]]);
+    assert.equal(full.design.settings.bg, '#101010');
+    // תבנית שנבחרה במפורש, גליון ריק, תבנית מובנית ו-HTML לא מקבלים את ברירת המחדל
+    c = await ok('POST', '/api/campaigns', { mode: 'blocks', templateId: t2.id });
+    assert.equal((await ok('GET', `/api/campaigns/${c.id}`)).design.blocks[0].text, 'מיוחד');
+    for (const body of [{ mode: 'blocks', template: 'blank' }, { mode: 'blocks', template: 'letter' }, { mode: 'html' }]) {
+      const r = await ok('POST', '/api/campaigns', body);
+      assert.equal(r.template, null);
+      assert.ok(!JSON.stringify((await ok('GET', `/api/campaigns/${r.id}`)).design).includes('כותרת קבועה'));
+    }
+    // שינוי בתבנית לא משנה גליון שכבר נפתח ממנה; שינוי שם, ביטול ברירת מחדל ומחיקה
+    await ok('PUT', `/api/templates/${t1.id}`, { name: 'שבועי חדש', design: { ...fixedDesign(), blocks: [{ type: 'heading', text: 'אחרת', fixed: true }] } });
+    assert.equal((await ok('GET', `/api/campaigns/${full.id}`)).design.blocks[0].text, 'כותרת קבועה');
+    assert.equal((await ok('GET', `/api/templates/${t1.id}`)).design.blocks[0].text, 'אחרת');
+    await ok('PUT', `/api/templates/${t1.id}`, { isDefault: false });
+    assert.equal((await ok('POST', '/api/campaigns', { mode: 'blocks' })).template, null, 'בלי ברירת מחדל נפתח גליון ריק');
+    await ok('DELETE', `/api/templates/${t2.id}`);
+    assert.equal((await call('POST', '/api/campaigns', { mode: 'blocks', templateId: t2.id })).status, 404);
+    assert.deepEqual((await ok('GET', '/api/templates')).map((t) => t.name), ['שבועי חדש']);
+    // הסימון "קבוע" לא משפיע על מה שנשלח
+    assert.equal(renderDesign(fixedDesign(), {}), renderDesign({ ...fixedDesign(), blocks: fixedDesign().blocks.map(({ fixed, ...b }) => b) }, {}));
+    const js = await (await fetch(`${base}/app.js`)).text(); const bj = await (await fetch(`${base}/builder.js`)).text();
+    assert.ok(js.includes('ניהול תבניות') && js.includes('שמירה כתבנית') && bj.includes("'קבוע'"));
+    await ok('DELETE', `/api/templates/${t1.id}`);
+  }
+  step('תבניות גליון: מבנה קבוע, ברירת מחדל לגליון חדש וניהול');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
