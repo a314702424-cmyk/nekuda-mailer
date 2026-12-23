@@ -2,7 +2,7 @@ import { renderDesign, BLOCK_DEFAULTS, FONTS, youtubeThumb } from './shared/rend
 
 const LABELS = {
   heading: 'כותרת', text: 'טקסט', image: 'תמונה', button: 'כפתור', columns: 'שני טורים', divider: 'קו מפריד', spacer: 'רווח',
-  social: 'רשתות וקישורים', menu: 'תפריט', video: 'סרטון', poll: 'סקר', html: 'קוד HTML', footer: 'תחתית', synced: 'בלוק מסונכרן',
+  social: 'רשתות וקישורים', menu: 'תפריט', video: 'סרטון', poll: 'סקר', langs: 'כפתורי שפה', html: 'קוד HTML', footer: 'תחתית', synced: 'בלוק מסונכרן',
 };
 const ALIGNS = [['right', 'ימין'], ['center', 'מרכז'], ['left', 'שמאל'], ['justify', 'מיושר']];
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -432,6 +432,8 @@ export async function mountBuilder(container, design, opts) {
       case 'spacer': return [h('div', { class: 'fields' }, field('גובה בפיקסלים', input(b, 'height', 'number', { min: 4, max: 200 })))];
       case 'social':
       case 'menu': return [field('קישורים, שורה לכל קישור: טקסט | כתובת', linksField(b)), h('div', { class: 'fields' }, field('יישור', select(b, 'align', ALIGNS.slice(0, 3))))];
+      case 'langs': return [h('p', { class: 'muted small-note' }, 'כפתורים שמובילים לתרגום הגליון. במייל מופיע רק כפתור של שפה שהתרגום שלה אושר במסך "תרגום". כפתור עם כיתוב ריק לא יופיע.'),
+        h('div', { class: 'fields' }, field('כיתוב לאידיש', input(b, 'yi')), field('כיתוב לאנגלית', input(b, 'en', 'text', { class: 'ltr' })), field('יישור', select(b, 'align', ALIGNS.slice(0, 3))), field('צבע', input(b, 'color', 'color')))];
       case 'video': {
         const hint = h('p', { class: 'muted small-note' }, youtubeThumb(b.url) ? 'תמונת הסרטון תילקח אוטומטית מיוטיוב.' : 'לסרטון שאינו מיוטיוב כדאי להוסיף תמונה.');
         return [field('קישור לסרטון', input(b, 'url', 'url', { class: 'ltr' })), field('תמונה (לא חובה)', imageField(b, 'thumb')), field('כיתוב', input(b, 'caption')), hint,
@@ -550,7 +552,8 @@ export async function mountBuilder(container, design, opts) {
       Object.keys(BLOCK_DEFAULTS).map((t) => h('button', { type: 'button', onclick: () => {
         const b = BLOCK_DEFAULTS[t]();
         if (t === 'button') { delete b.bg; delete b.color; delete b.radius; }
-        const at = t === 'footer' ? design.blocks.length : insertAt();
+        const at = t === 'footer' ? design.blocks.length : t === 'langs' ? 0 : insertAt();
+        if (t === 'langs' && design.blocks.some((x) => x.type === 'langs')) { notify('בגליון כבר יש בלוק של כפתורי שפה'); return; }
         design.blocks.splice(at, 0, b);
         changed(); openBlock(at);
       } }, '+ ' + LABELS[t]))),
@@ -579,7 +582,7 @@ export async function mountBuilder(container, design, opts) {
   h('p', { class: 'muted small-note' }, 'מצב כהה הוא הדמיה בלבד. כל תוכנת דואר הופכת צבעים בדרך משלה.'));
 
   function refresh() {
-    frame.srcdoc = renderDesign(design, { ...meta(), synced: syncedMap(), editor: true })
+    frame.srcdoc = renderDesign(design, { ...meta(), synced: syncedMap(), editor: true, langs: { yi: '#', en: '#' } })
       .replace(/\{\{(name)\}\}/g, 'ישראל ישראלי').replace(/\{\{first_name\}\}/g, 'ישראל').replace(/\{\{email\}\}/g, 'name@example.com').replace(/\{\{\w+\}\}/g, '#');
   }
   function drawAll() { drawSettings(); drawPalette(); drawBlocks(); syncHistButtons(); refresh(); }

@@ -202,6 +202,90 @@ async function templatesDialog() {
   dialog('ניהול תבניות', box, (close) => [h('button', { onclick: () => { close(); if (location.hash === '#/campaigns') route(); } }, 'סגירה')]);
 }
 
+// ---------- תרגום הגליון לאידיש ולאנגלית ----------
+const TR_STATUS = { none: 'לא תורגם', draft: 'ממתין להגהה ואישור', approved: 'מאושר' };
+async function translationsDialog(id, problems = null) {
+  const box = h('div', { style: 'min-width:min(620px,88vw)' });
+  let busy = false;
+  const draw = async () => {
+    const d = await api('GET', `/campaigns/${id}/translations`);
+    const card = (t) => {
+      const progress = h('span', { class: 'muted small-note' });
+      const auto = (all) => safe(async () => {
+        if (busy) return;
+        if (all && t.exists && !window.confirm(`לתרגם מחדש את כל הגליון ל${t.name}? תיקוני הגהה שנעשו בתרגום הזה יימחקו.`)) return;
+        busy = true;
+        try {
+          // כל קריאה מתרגמת חלק ושומרת. ממשיכים עד שלא נשאר קטע חסר
+          let first = all; let left = Infinity;
+          for (let i = 0; i < 60; i++) {
+            progress.textContent = left === Infinity ? 'מתרגם…' : `מתרגם… נשארו ${fmt(left)} קטעים`;
+            const r = await api('POST', `/campaigns/${id}/translations/${t.lang}/auto`, { all: first });
+            first = false;
+            if (!r.missing || (!r.done && r.missing >= left)) { left = r.missing; break; }
+            left = r.missing;
+          }
+          toast(left ? `התרגום נעצר, נשארו ${fmt(left)} קטעים. אפשר ללחוץ שוב או להשלים ביד בהגהה` : `התרגום ל${t.name} מוכן להגהה`, !!left);
+        } finally { busy = false; await draw(); }
+      });
+      return h('div', { class: 'card', style: 'margin:0 0 10px' },
+        h('div', { class: 'row', style: 'align-items:center;gap:8px;flex-wrap:wrap' },
+          h('b', { style: 'font-size:16px' }, t.name), h('span', { class: 'tag' + (t.status === 'approved' && !t.missing ? ' ok' : '') }, TR_STATUS[t.status]),
+          h('span', { class: 'muted small-note grow' }, t.exists ? `${fmt(t.total - t.missing)} מתוך ${fmt(t.total)} קטעים מתורגמים` + (t.missing ? '. הגליון השתנה או שהתרגום לא הושלם' : '') : `${fmt(t.total)} קטעים לתרגום`), progress),
+        h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap;margin-top:10px' },
+          !t.exists ? h('button', { class: 'small primary', onclick: auto(true) }, 'תרגום אוטומטי') : null,
+          t.exists && t.missing ? h('button', { class: 'small primary', onclick: auto(false) }, `תרגום ${fmt(t.missing)} הקטעים החסרים`) : null,
+          h('button', { class: 'small' + (t.exists && !t.missing && t.status !== 'approved' ? ' primary' : ''), onclick: safe(async () => { await proofreadDialog(id, t.lang, draw); }) }, t.exists ? 'הגהה' : 'תרגום ידני'),
+          t.exists ? h('button', { class: 'small', onclick: safe(async () => { const r = await api('GET', `/campaigns/${id}/translations/${t.lang}/preview`); const w = window.open('', '_blank'); if (w) { w.document.open(); w.document.write(r.html); w.document.close(); } }) }, 'תצוגה מקדימה') : null,
+          t.exists && t.status !== 'approved' ? h('button', { class: 'small', disabled: !!t.missing, title: t.missing ? 'קודם משלימים את הקטעים החסרים' : '', onclick: safe(async () => { await api('PUT', `/campaigns/${id}/translations/${t.lang}`, { approve: true }); toast(`התרגום ל${t.name} אושר`); await draw(); }) }, 'אישור התרגום') : null,
+          t.status === 'approved' ? h('button', { class: 'small', onclick: safe(async () => { await api('PUT', `/campaigns/${id}/translations/${t.lang}`, { unapprove: true }); await draw(); }) }, 'ביטול האישור') : null,
+          t.exists ? h('button', { class: 'small', onclick: auto(true) }, 'תרגום מחדש של הכל') : null,
+          t.exists ? h('button', { class: 'small danger', onclick: safe(async () => { if (!window.confirm(`למחוק את התרגום ל${t.name}?`)) return; await api('DELETE', `/campaigns/${id}/translations/${t.lang}`); await draw(); }) }, 'מחיקה') : null),
+        t.url ? h('p', { class: 'small-note', style: 'margin:8px 0 0' }, 'כתובת הדף המתורגם: ', h('a', { href: t.url, target: '_blank', class: 'ltr' }, t.url)) : null);
+    };
+    box.replaceChildren(...[
+      problems && problems.length ? h('div', { class: 'notice bad' }, 'אי אפשר לשלוח עדיין: ', problems.join('; '), '.') : null,
+      h('p', { class: 'muted' }, 'הגליון מתורגם קטע אחרי קטע. אחרי התרגום האוטומטי עוברים על התרגום בהגהה, מתקנים ומאשרים. רק תרגום מאושר מוצג לנמענים.'),
+      d.hasButtons.length ? null : h('div', { class: 'notice' }, 'בגליון אין עדיין בלוק "כפתורי שפה". כדי שהנמענים יגיעו לתרגום, מוסיפים בעורך את הבלוק "+ כפתורי שפה" (הוא נכנס לראש הגליון).'),
+      d.ai ? null : h('div', { class: 'notice' }, 'לא הוגדר מפתח AI, ולכן אין תרגום אוטומטי. אפשר לתרגם ביד, או להוסיף מפתח במסך ההגדרות.'),
+      d.langs.map(card)].flat().filter(Boolean));
+  };
+  await draw();
+  dialog('תרגום הגליון', box, (close) => [h('button', { onclick: close }, 'סגירה')]);
+}
+
+/** הגהה: המקור מול התרגום, קטע אחרי קטע. */
+async function proofreadDialog(id, lang, done) {
+  const t = await api('GET', `/campaigns/${id}/translations/${lang}`);
+  const subject = h('input', { type: 'text', dir: t.dir, value: t.subject, placeholder: 'נושא הגליון בשפת התרגום (כותרת הדף)' });
+  const rows = t.segs.map((sg) => {
+    const edit = sg.kind === 'html'
+      ? h('div', { class: 'tr-edit', contentEditable: 'true', dir: t.dir, lang })
+      : h('input', { type: 'text', dir: t.dir, value: sg.text });
+    if (sg.kind === 'html') edit.innerHTML = sg.text;
+    const src = h('div', { class: 'tr-src', dir: 'rtl' });
+    if (sg.kind === 'html') src.innerHTML = sg.src; else src.textContent = sg.src;
+    src.querySelectorAll('a').forEach((a) => { a.target = '_blank'; a.rel = 'noopener'; });
+    const value = () => (sg.kind === 'html' ? (edit.textContent.trim() || edit.querySelector('img') ? edit.innerHTML : '') : edit.value);
+    const row = h('div', { class: 'tr-row' + (sg.text.trim() ? '' : ' missing') }, h('div', {}, h('span', { class: 'tr-where' }, sg.where), src), h('div', {}, h('span', { class: 'tr-where' }, sg.text.trim() ? t.name : `${t.name} · חסר`), edit));
+    return { k: sg.k, value, row };
+  });
+  const collect = () => Object.fromEntries(rows.map((r) => [r.k, r.value()]));
+  const save = (approve) => safe(async () => {
+    const r = await api('PUT', `/campaigns/${id}/translations/${lang}`, { subject: subject.value, segs: collect(), approve });
+    toast(approve ? `התרגום ל${t.name} נשמר ואושר` : r.missing ? `נשמר. חסרים עוד ${fmt(r.missing)} קטעים` : 'התרגום נשמר');
+    d.close(); if (done) await done();
+  });
+  const d = dialog(`הגהה: ${t.name}`, h('div', { class: 'tr-box' },
+    h('p', { class: 'muted small-note' }, `מימין המקור, משמאל התרגום. מתקנים ישירות בתוך התרגום. ${t.missing ? `קטעים שחסר להם תרגום מסומנים בצהוב (${fmt(t.missing)}).` : ''}`),
+    field('נושא הגליון בתרגום', subject),
+    h('div', { class: 'tr-list' }, rows.map((r) => r.row))), (close) => [
+    h('button', { onclick: close }, 'ביטול'),
+    h('button', { onclick: save(false) }, 'שמירה'),
+    h('button', { class: 'primary', onclick: save(true) }, 'שמירה ואישור התרגום')]);
+  d.classList.add('wide');
+}
+
 /** שמירת הגליון הפתוח כתבנית: רק הבלוקים שסומנו "קבוע", או הגליון כולו. */
 async function saveTemplateDialog(design) {
   const list = await api('GET', '/templates');
@@ -440,7 +524,8 @@ async function campaignPage(id) {
 
   const sendDialog = safe(async () => {
     await save(true, true);
-    const [rc, chk] = await Promise.all([api('GET', `/campaigns/${id}/recipients`), api('POST', `/campaigns/${id}/check`, { links: true })]);
+    const [rc, chk, trs] = await Promise.all([api('GET', `/campaigns/${id}/recipients`), api('POST', `/campaigns/${id}/check`, { links: true }), api('GET', `/campaigns/${id}/translations`).catch(() => ({ problems: [] }))]);
+    if (trs.problems.length) { toast('התרגום עדיין לא מוכן לשליחה', true); await translationsDialog(id, trs.problems); return; }
     const errors = chk.issues.filter((i) => i.level === 'error').length;
     const when = h('input', { type: 'datetime-local' });
     const force = h('input', { type: 'checkbox' });
@@ -472,7 +557,7 @@ async function campaignPage(id) {
 
   shell([
     h('div', { class: 'bar' }, h('h1', {}, 'עריכת גליון'), saveState, tag(CAMP_STATUS, c.status), modeBtn,
-      h('button', { onclick: versions }, 'גרסאות'), mode === 'blocks' && !sentMode ? h('button', { title: 'שמירת המבנה הקבוע (הבלוקים שסומנו "קבוע") כתבנית לגליונות הבאים', onclick: safe(async () => { if (mode !== 'blocks') { toast('תבנית נשמרת מתוך בונה הבלוקים', true); return; } await saveTemplateDialog(design); }) }, 'שמירה כתבנית') : null, h('button', { onclick: aiDialog }, '✨ עוזר AI'), h('button', { onclick: fullPreview }, 'תצוגה מלאה'), h('button', { onclick: downloadPdf }, 'הורד כ-PDF'), h('button', { onclick: runCheck }, 'בדיקה'),
+      h('button', { onclick: versions }, 'גרסאות'), mode === 'blocks' && !c.auto ? h('button', { title: 'תרגום הגליון לאידיש ולאנגלית, הגהה ואישור', onclick: safe(async () => { if (mode !== 'blocks') { toast('תרגום זמין רק בבונה הבלוקים', true); return; } await save(true); await translationsDialog(id); }) }, 'תרגום') : null, mode === 'blocks' && !sentMode ? h('button', { title: 'שמירת המבנה הקבוע (הבלוקים שסומנו "קבוע") כתבנית לגליונות הבאים', onclick: safe(async () => { if (mode !== 'blocks') { toast('תבנית נשמרת מתוך בונה הבלוקים', true); return; } await saveTemplateDialog(design); }) }, 'שמירה כתבנית') : null, h('button', { onclick: aiDialog }, '✨ עוזר AI'), h('button', { onclick: fullPreview }, 'תצוגה מלאה'), h('button', { onclick: downloadPdf }, 'הורד כ-PDF'), h('button', { onclick: runCheck }, 'בדיקה'),
       sentMode ? null : h('button', { onclick: sendTest }, 'שליחת בדיקה'), h('button', { class: sentMode ? 'primary' : '', onclick: safe(() => save(false, true)) }, sentMode ? 'שמירת הגרסה לארכיון' : 'שמירה'),
       sentMode ? h('a', { class: 'btn', href: `#/stats/${id}` }, 'חזרה לנתונים')
       : c.auto ? h('a', { class: 'btn primary', href: '#/automations' }, 'לאוטומציות')
