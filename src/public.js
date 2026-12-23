@@ -3,7 +3,8 @@ import { html, send, redirect, clientIp, parseCookies } from './http.js';
 import { startSession } from './api.js';
 import { now } from './db.js';
 import { esc } from '../web/shared/render.js';
-import { readToken, makeToken, personalize, campaignHtml } from './track.js';
+import { readToken, makeToken, personalize, campaignHtml, translatedHtml, langUrls } from './track.js';
+import { LANGS } from '../web/shared/translate.js';
 import { htmlToPdf } from './pdf.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -246,6 +247,25 @@ ${s.replyTo || s.fromEmail || ''}${s.companyAddress ? '\n' + s.companyAddress : 
     }
     html(res, page('תודה', `<h1>תודה, תשובתך נרשמה</h1><p>${esc(block.question)}</p><p><b>${esc(option)}</b></p><p>אפשר לשנות את התשובה בלחיצה על אפשרות אחרת במייל.</p>`));
   });
+
+  // ---------- דפי תרגום ----------
+  // הכפתורים "אויף אידיש" ו-"English" שבמייל מובילים לכאן. הדף לא משויך לנמען (נמען 0), ומוצג רק אחרי שהתרגום אושר
+  const trPage = (params, hebrew) => {
+    const tr = /^[a-f0-9]{24}$/.test(params.token) ? db.get("SELECT * FROM translations WHERE token=? AND status='approved'", params.token) : null;
+    const c = tr && db.get('SELECT * FROM campaigns WHERE id=?', tr.campaign_id);
+    if (!c || c.mode === 'html' || !LANGS[tr.lang]) return null;
+    const baseUrl = db.setting('baseUrl').replace(/\/+$/, '');
+    const urls = langUrls(db, c);
+    const links = [];
+    if (!hebrew) links.push(`<a href="${baseUrl}/t/${tr.token}/he" dir="rtl" style="color:#1b4fd8;margin:0 8px;">עברית</a>`);
+    for (const l of Object.keys(LANGS)) if (urls[l] && (hebrew || l !== tr.lang)) links.push(`<a href="${esc(urls[l])}" dir="${LANGS[l].dir}" style="color:#1b4fd8;margin:0 8px;">${l === 'yi' ? 'אידיש' : 'English'}</a>`);
+    const bar = `<div style="text-align:center;padding:10px 8px;font-family:Arial,Helvetica,sans-serif;font-size:14px;background:#ffffff;border-bottom:1px solid #e3e6ec;">${links.join('')}</div>`;
+    const src = hebrew ? campaignHtml(c, db) : translatedHtml(db, c, tr);
+    const out = personalize(src, { baseUrl, token: makeToken(secret(), c.id, 0), subscriber: { id: 0, email: '', name: '' }, isHtml: true });
+    return hebrew ? out : out.replace(/<body\b[^>]*>/i, (m) => m + bar).replace(/<head>/i, '<head><meta name="robots" content="noindex">');
+  };
+  router.add('GET', '/t/:token', ({ res, params }) => { const out = trPage(params, false); if (!out) return html(res, page('הדף לא נמצא', '<h1>הדף לא נמצא</h1>'), 404); html(res, out); });
+  router.add('GET', '/t/:token/he', ({ res, params }) => { const out = trPage(params, true); if (!out) return html(res, page('הדף לא נמצא', '<h1>הדף לא נמצא</h1>'), 404); html(res, out); });
 
   // ---------- ארכיון ציבורי ----------
   // הגרסה הציבורית של גליון: מה שנערך לארכיון אם יש, אחרת מה שנשלח. נמען 0, כך שקישורי המעקב וההסרה לא משויכים לאף אחד

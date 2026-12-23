@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { esc, renderDesign, htmlToText } from '../web/shared/render.js';
+import { LANGS, translateDesign } from '../web/shared/translate.js';
 
 export function makeToken(secret, campaignId, subscriberId) {
   const body = `${campaignId.toString(36)}.${subscriberId.toString(36)}`;
@@ -32,7 +33,23 @@ function designOf(c) {
 
 export function campaignHtml(c, db) {
   if (c.mode === 'html') return c.html || '';
-  return renderDesign(designOf(c), { subject: c.subject, preheader: c.preheader, synced: db ? syncedBlocks(db) : null });
+  return renderDesign(designOf(c), { subject: c.subject, preheader: c.preheader, synced: db ? syncedBlocks(db) : null, langs: db ? langUrls(db, c) : null });
+}
+
+/** כתובות דפי התרגום של הגליון, רק לשפות שהתרגום שלהן אושר: { yi: 'https://…/t/…', en: … }. */
+export function langUrls(db, c) {
+  const baseUrl = db.setting('baseUrl').replace(/\/+$/, '');
+  const out = {};
+  for (const r of db.all("SELECT lang, token FROM translations WHERE campaign_id=? AND status='approved'", c.id)) if (LANGS[r.lang]) out[r.lang] = `${baseUrl}/t/${r.token}`;
+  return out;
+}
+
+/** ה-HTML של הגליון בשפה אחרת, לפי התרגום השמור. קטע שאין לו תרגום נשאר במקור. */
+export function translatedHtml(db, c, tr) {
+  let map = {};
+  try { map = JSON.parse(tr.segs || '{}') || {}; } catch { map = {}; }
+  const design = translateDesign(designOf(c) || { settings: {}, blocks: [] }, syncedBlocks(db), map, tr.lang);
+  return renderDesign(design, { subject: tr.subject || c.subject, preheader: '', synced: null, lang: (LANGS[tr.lang] || {}).html });
 }
 
 /** מוסיף פרמטרי UTM לקישור חיצוני, אם הוגדר שם קמפיין ואין בו כבר UTM. */

@@ -7,7 +7,8 @@ import { now, DEFAULT_SETTINGS } from './db.js';
 import { parseContacts, isEmail, csvCell } from './csv.js';
 import { defaultDesign, letterDesign, newsletterDesign, htmlToText } from '../web/shared/render.js';
 import { checkEmail, extractLinks } from '../web/shared/check.js';
-import { campaignHtml, makeToken, personalize, prepareCampaign } from './track.js';
+import { campaignHtml, makeToken, personalize, prepareCampaign, syncedBlocks, translatedHtml } from './track.js';
+import { LANGS, LANG_IDS, segments, langButtons } from '../web/shared/translate.js';
 import { campaignReport, pollReport } from './report.js';
 import { findDomainFixes, applyDomainFixes, cleanDomain } from './domainfix.js';
 import { startScan, scanSummary, applyScan, KINDS } from './cleanup.js';
@@ -796,6 +797,7 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
     need(c.status !== 'sending', 'קודם יש להשהות את השליחה', 409);
     fs.rmSync(path.join(db.dataDir, 'attachments', String(c.id)), { recursive: true, force: true });
     db.tx(() => {
+      db.run('DELETE FROM translations WHERE campaign_id=?', c.id);
       db.run('DELETE FROM poll_votes WHERE campaign_id=?', c.id);
       db.run('DELETE FROM link_clicks WHERE link_id IN (SELECT id FROM links WHERE campaign_id=?)', c.id);
       db.run('DELETE FROM links WHERE campaign_id=?', c.id);
@@ -908,6 +910,119 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
     db.run('UPDATE campaigns SET public=? WHERE id=?', on ? 1 : 0, c.id);
     if (on && db.setting('archiveEnabled') !== '1') db.setSetting('archiveEnabled', '1');
   };
+  // ---------- תרגום הגליון (אידיש, אנגלית) ----------
+  const trDesign = (c) => { try { return JSON.parse(c.design || 'null') || { blocks: [] }; } catch { return { blocks: [] }; } };
+  const trMap = (row) => { try { const m = JSON.parse((row && row.segs) || '{}'); return m && typeof m === 'object' ? m : {}; } catch { return {}; } };
+  const trRow = (c, lang) => db.get('SELECT * FROM translations WHERE campaign_id=? AND lang=?', c.id, lang);
+  const trLang = (lang) => { need(LANGS[lang], 'שפה לא מוכרת', 404); return lang; };
+  /** מצב התרגום של שפה: כל קטעי הגליון עם התרגום שלהם, וכמה עוד חסרים. */
+  const trState = (c, lang) => {
+    const row = trRow(c, lang);
+    const map = trMap(row);
+    const segs = segments(trDesign(c), syncedBlocks(db)).map((sg) => ({ ...sg, text: String(map[sg.k] || '') }));
+    const missing = segs.filter((sg) => !sg.text.trim()).length;
+    return { lang, name: LANGS[lang].name, dir: LANGS[lang].dir, exists: !!row, status: row ? row.status : 'none', subject: row ? row.subject : '', updatedAt: row ? row.updated_at : 0,
+      total: segs.length, missing, segs, url: row && row.status === 'approved' ? `${db.setting('baseUrl').replace(/\/+$/, '')}/t/${row.token}` : '' };
+  };
+  const trSave = (c, lang, map, subject, status) => {
+    const row = trRow(c, lang);
+    // שומרים רק תרגומים של קטעים שקיימים עכשיו בגליון, כדי שקטעים שנמחקו לא יצטברו
+    const live = new Set(segments(trDesign(c), syncedBlocks(db)).map((sg) => sg.k));
+    const clean = {};
+    for (const [k, v] of Object.entries(map)) if (live.has(k) && typeof v === 'string' && v.trim()) clean[k] = safeTr(v).slice(0, 60000);
+    if (row) db.run('UPDATE translations SET segs=?, subject=?, status=?, updated_at=? WHERE campaign_id=? AND lang=?', JSON.stringify(clean), subject, status, now(), c.id, lang);
+    else db.run('INSERT INTO translations(campaign_id, lang, token, subject, segs, status, updated_at) VALUES(?,?,?,?,?,?,?)', c.id, lang, crypto.randomBytes(12).toString('hex'), subject, JSON.stringify(clean), status, now());
+  };
+  /** תרגום הוא HTML שמוצג בדף ציבורי: מסירים ממנו סקריפטים ומאזינים. */
+  const safeTr = (v) => String(v).replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<\/?(script|iframe|object|embed)\b[^>]*>/gi, '').replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '').replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1=$2#$2');
+  /** מה חסר כדי שכפתורי השפה שבגליון יעבדו. רשימה ריקה = הכל מוכן, או שאין בגליון כפתורי שפה. */
+  const trProblems = (c) => {
+    if (c.mode === 'html') return [];
+    const out = [];
+    for (const lang of langButtons(trDesign(c))) {
+      const st = trState(c, lang);
+      if (!st.exists) out.push(`התרגום ל${st.name} עדיין לא נעשה`);
+      else if (st.missing) out.push(`בתרגום ל${st.name} חסרים ${st.missing} קטעים (הגליון השתנה אחרי התרגום)`);
+      else if (st.status !== 'approved') out.push(`התרגום ל${st.name} עבר תרגום אבל עדיין לא אושר אחרי הגהה`);
+    }
+    return out;
+  };
+  const trAll = (c) => ({ hasButtons: langButtons(trDesign(c)), problems: trProblems(c), ai: !!db.setting('aiKey'), langs: LANG_IDS.map((l) => { const st = trState(c, l); return { ...st, segs: undefined }; }) });
+  api('GET', '/campaigns/:id/translations', ({ res, params }) => json(res, trAll(getCampaign(params.id))));
+  api('GET', '/campaigns/:id/translations/:lang', ({ res, params }) => json(res, trState(getCampaign(params.id), trLang(params.lang))));
+  api('GET', '/campaigns/:id/translations/:lang/preview', ({ res, params }) => {
+    const c = getCampaign(params.id); const row = trRow(c, trLang(params.lang));
+    need(row, 'עדיין אין תרגום לשפה הזו', 404);
+    json(res, { html: personalize(translatedHtml(db, c, row), { baseUrl: db.setting('baseUrl').replace(/\/+$/, ''), token: makeToken(db.setting('secret'), c.id, 0), subscriber: { id: 0, email: '', name: '' }, isHtml: true }) });
+  });
+  // הגהה: שמירת התרגומים שנערכו ביד, ואישור. אישור אפשרי רק כשכל הקטעים מתורגמים
+  api('PUT', '/campaigns/:id/translations/:lang', ({ res, params, body }) => {
+    const c = getCampaign(params.id); const lang = trLang(params.lang);
+    need(c.mode !== 'html', 'תרגום זמין רק לגליון שנבנה בבונה הבלוקים', 409);
+    const row = trRow(c, lang);
+    const map = { ...trMap(row) };
+    if (body.segs && typeof body.segs === 'object') for (const [k, v] of Object.entries(body.segs)) map[String(k).slice(0, 40)] = String(v ?? '');
+    const subject = body.subject === undefined ? (row ? row.subject : '') : str(body.subject, 300).trim();
+    // תרגום שכבר אושר נשאר מאושר אחרי תיקון הגהה, כדי שהדף שנשלח לנמענים לא ייעלם. ביטול אישור רק בבקשה מפורשת
+    trSave(c, lang, map, subject, row && row.status === 'approved' && !body.unapprove ? 'approved' : 'draft');
+    const st = trState(c, lang);
+    if (body.approve) {
+      need(!st.missing, `אי אפשר לאשר: ${st.missing} קטעים עדיין לא מתורגמים`, 409);
+      db.run("UPDATE translations SET status='approved', updated_at=? WHERE campaign_id=? AND lang=?", now(), c.id, lang);
+    }
+    json(res, trState(c, lang));
+  }, { bodyLimit: 3 * 1024 * 1024 });
+  api('DELETE', '/campaigns/:id/translations/:lang', ({ res, params }) => { const c = getCampaign(params.id); db.run('DELETE FROM translations WHERE campaign_id=? AND lang=?', c.id, trLang(params.lang)); json(res, { ok: true }); });
+  // תרגום אוטומטי. כל קריאה מתרגמת כמה קטעים ושומרת, והדפדפן קורא שוב עד שלא נשאר חסר. כך גליון ארוך לא נתקע על זמן המתנה
+  api('POST', '/campaigns/:id/translations/:lang/auto', async ({ res, params, body }) => {
+    const c = getCampaign(params.id); const lang = trLang(params.lang);
+    need(c.mode !== 'html', 'תרגום זמין רק לגליון שנבנה בבונה הבלוקים', 409);
+    const key = db.setting('aiKey'); const model = db.setting('aiModel');
+    need(key, 'כדי לתרגם אוטומטית צריך מפתח AI. מנהל מוסיף אותו במסך ההגדרות. אפשר גם לתרגם ביד במסך ההגהה.', 400);
+    const row = trRow(c, lang);
+    const map = body.all ? {} : { ...trMap(row) };
+    let subject = body.all ? '' : (row ? row.subject : '');
+    const todo = segments(trDesign(c), syncedBlocks(db)).filter((sg) => !String(map[sg.k] || '').trim());
+    const system = `You are a professional translator for a Jewish religious (Haredi) book publisher's newsletter. Translate from Hebrew into ${LANGS[lang].ai}. `
+      + 'You receive a JSON array of strings. Return ONLY a JSON array of strings with exactly the same number of items, in the same order, and nothing else. '
+      + 'Some items are HTML: keep every tag and every attribute exactly as they are and translate only the visible text. Keep placeholders such as {{name}} or {{unsubscribe_url}} unchanged. '
+      + 'Keep URLs, email addresses, phone numbers and numbers unchanged. Keep names of people and book titles as names (transliterate naturally, do not translate their meaning unless that is the common usage). '
+      + 'Common Torah and Jewish terms may stay in their usual form for readers of the target language. Do not add notes, explanations or quotation marks around the result.';
+    const run = async (items) => {
+      const r = await ask(key, model, { system, messages: [{ role: 'user', text: JSON.stringify(items) }], maxTokens: 8192, temperature: 0.2 });
+      const out = parseJson(r.text);
+      if (!Array.isArray(out) || out.length !== items.length || out.some((x) => typeof x !== 'string')) throw new AiError('המנוע החזיר תשובה במבנה לא צפוי. נסה שוב.');
+      return out;
+    };
+    // גליון שכבר יצא לדרך: התרגום נשאר מאושר, כדי שהדף שהנמענים מגיעים אליו לא ייעלם באמצע
+    const keep = row && row.status === 'approved' && ['sending', 'paused', 'sent'].includes(c.status) ? 'approved' : 'draft';
+    const started = Date.now(); let done = 0;
+    try {
+      if (!subject && c.subject.trim()) [subject] = await run([c.subject]);
+      // עד 40 שניות לקריאה, כדי להישאר מתחת לזמן ההמתנה של השרת שלפנינו
+      while (todo.length && Date.now() - started < 40000) {
+        const batch = []; let size = 0;
+        while (todo.length && batch.length < 20 && (size + todo[0].src.length <= 7000 || !batch.length)) { size += todo[0].src.length; batch.push(todo.shift()); }
+        let out;
+        try { out = await run(batch.map((sg) => sg.src)); } catch (e) {
+          // קבוצה שנכשלה במבנה: מנסים קטע קטע, כדי שקטע בעייתי אחד לא יעצור את כל התרגום
+          if (batch.length === 1 || (e.http && e.http !== 502)) throw e;
+          out = [];
+          for (const sg of batch) out.push((await run([sg.src]))[0]);
+        }
+        batch.forEach((sg, i) => { map[sg.k] = out[i]; });
+        done += batch.length;
+        trSave(c, lang, map, subject, keep);
+      }
+    } catch (e) {
+      if (done || subject) trSave(c, lang, map, subject, keep);
+      if (e instanceof AiError) throw new HttpError(502, `התרגום נעצר${done ? ` אחרי ${done} קטעים` : ''}: ${e.message}`);
+      throw e;
+    }
+    trSave(c, lang, map, subject, keep);
+    json(res, { done, ...trState(c, lang), segs: undefined });
+  });
+
   api('POST', '/campaigns/:id/send', ({ res, params, body }) => {
     const c = getCampaign(params.id);
     need(!c.auto, 'הגליון הזה משמש אוטומציה ונשלח לבד למצטרפים חדשים', 409);
@@ -915,6 +1030,8 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
     need(c.subject.trim(), 'חסר נושא לגליון');
     need(isEmail(c.from_email || db.setting('fromEmail')), 'חסרה כתובת שולח');
     need(db.get('SELECT 1 x FROM campaign_lists WHERE campaign_id=?', c.id), 'לא נבחרה רשימת תפוצה');
+    const trp = trProblems(c);
+    need(!trp.length, `הגליון כולל כפתורי שפה, אבל התרגום לא מוכן: ${trp.join('; ')}. פותחים "תרגום" בראש מסך העריכה, מגיהים ומאשרים, או מסירים את הבלוק "כפתורי שפה".`, 409);
     if (body.public !== undefined) setPublic(c, !!body.public);
     const at = Number(body.scheduledAt) || 0;
     if (at > now() + 30) {
