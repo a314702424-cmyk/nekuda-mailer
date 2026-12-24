@@ -9,6 +9,7 @@ import { defaultDesign, letterDesign, newsletterDesign, htmlToText } from '../we
 import { checkEmail, extractLinks } from '../web/shared/check.js';
 import { campaignHtml, makeToken, personalize, prepareCampaign, syncedBlocks, translatedHtml } from './track.js';
 import { LANGS, LANG_IDS, segments, langButtons } from '../web/shared/translate.js';
+import { describeDesign, designPrompt, checkChanges, checkReview } from './aidesign.js';
 import { campaignReport, pollReport } from './report.js';
 import { findDomainFixes, applyDomainFixes, cleanDomain } from './domainfix.js';
 import { startScan, scanSummary, applyScan, KINDS } from './cleanup.js';
@@ -489,6 +490,15 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
   };
   api('POST', '/subscribers', ({ res, body }) => json(res, { id: saveSubscriber(0, body) }));
   api('PUT', '/subscribers/:id', ({ res, body, params }) => json(res, { id: saveSubscriber(int(params.id), body) }));
+  // שינוי מצב בלחיצה אחת: הסרה מרשימת התפוצה, או החזרה לפעיל
+  api('POST', '/subscribers/:id/status', ({ res, body, params }) => {
+    const row = db.get('SELECT id, status FROM subscribers WHERE id=?', int(params.id));
+    need(row, 'הנמען לא נמצא', 404);
+    need(['active', 'unsubscribed'].includes(body.status), 'מצב לא מוכר');
+    if (body.status === 'unsubscribed') db.run("UPDATE subscribers SET status='unsubscribed', unsubscribed_at=COALESCE(unsubscribed_at, ?) WHERE id=?", now(), row.id);
+    else db.run("UPDATE subscribers SET status='active', unsubscribed_at=NULL WHERE id=?", row.id);
+    json(res, { id: row.id, status: body.status, was: row.status });
+  });
   api('GET', '/subscribers/:id/history', ({ res, params }) => {
     const id = int(params.id);
     const s = db.get('SELECT created_at, source, consent_note, unsubscribed_at, last_open_at, last_click_at FROM subscribers WHERE id=?', id);
@@ -1352,6 +1362,33 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
     formal: 'נסח מחדש בסגנון רשמי ומכובד.',
     friendly: 'נסח מחדש בסגנון חם ואישי.',
   };
+  // עוזר עיצוב: ביקורת על עיצוב הגליון, או הצעה לשינויי עיצוב. הדפדפן שולח את הגליון כפי שהוא פתוח עכשיו בעורך.
+  // השרת מחזיר רק שינויים שעברו בדיקה (עיצוב בלבד, בלי נגיעה בתוכן), והדפדפן מחיל אותם אחרי אישור המשתמש
+  api('POST', '/ai/design', async ({ res, body, user }) => {
+    const t = Math.floor(Date.now() / 60000);
+    const hit = aiHits.get(user.id);
+    need(!(hit && hit.t === t && hit.n >= 20), 'יותר מדי בקשות לעוזר בדקה אחת. נסה שוב בעוד רגע.', 429);
+    aiHits.set(user.id, { t, n: hit && hit.t === t ? hit.n + 1 : 1 });
+    const key = db.setting('aiKey');
+    need(key, 'עוזר ה-AI עדיין לא מופעל. מנהל צריך להזין מפתח במסך ההגדרות.', 400);
+    const design = body.design;
+    need(design && typeof design === 'object' && Array.isArray(design.blocks) && design.blocks.length && design.blocks.length <= 200, 'הגליון ריק או לא תקין');
+    const mode = body.mode === 'review' ? 'review' : 'style';
+    const prompt = str(body.prompt, 2000).trim();
+    const userText = `${prompt ? `בקשת המשתמש: ${prompt}\n\n` : ''}הגליון:\n${JSON.stringify(describeDesign(design))}`;
+    need(userText.length <= 120000, 'הגליון ארוך מדי לעוזר העיצוב. אפשר לפצל אותו או לעצב חלק ממנו ביד.', 413);
+    try {
+      const r = await ask(key, db.setting('aiModel'), { system: designPrompt(mode), messages: [{ role: 'user', text: userText }], maxTokens: 8192, temperature: mode === 'review' ? 0.3 : 0.4 });
+      const data = parseJson(r.text);
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new AiError('המנוע החזיר תשובה במבנה לא צפוי. נסה שוב.');
+      if (mode === 'review') return json(res, { model: r.model, review: checkReview(design, data) });
+      return json(res, { model: r.model, changes: checkChanges(design, data) });
+    } catch (e) {
+      if (e instanceof AiError) throw new HttpError(502, e.message);
+      throw e;
+    }
+  }, { bodyLimit: 3 * 1024 * 1024 });
+
   api('POST', '/ai', async ({ res, body, user }) => {
     const t = Math.floor(Date.now() / 60000);
     const hit = aiHits.get(user.id);
