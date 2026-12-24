@@ -1698,6 +1698,73 @@ try {
   }
   step('תרגום לאידיש ולאנגלית: תרגום אוטומטי, הגהה, אישור, דף מתורגם וכפתורי שפה');
 
+  // --- גרסה 0.9.26: הסרת נמען בלחיצה אחת, ועוזר עיצוב (ביקורת ועיצוב הגליון) ---
+  {
+    // הסרה בלחיצה אחת והחזרה
+    await ok('POST', '/api/subscribers', { email: 'oneclick@x.test', name: 'לחיצה', status: 'active', listIds: [] });
+    const sub = (await ok('GET', '/api/subscribers?q=oneclick')).rows[0];
+    let r = await ok('POST', `/api/subscribers/${sub.id}/status`, { status: 'unsubscribed' });
+    assert.deepEqual([r.status, r.was], ['unsubscribed', 'active']);
+    let row = app.db.get('SELECT status, unsubscribed_at FROM subscribers WHERE id=?', sub.id);
+    assert.ok(row.status === 'unsubscribed' && row.unsubscribed_at > 0);
+    await ok('POST', `/api/subscribers/${sub.id}/status`, { status: 'active' });
+    row = app.db.get('SELECT status, unsubscribed_at FROM subscribers WHERE id=?', sub.id);
+    assert.deepEqual([row.status, row.unsubscribed_at], ['active', null]);
+    assert.equal((await call('POST', `/api/subscribers/${sub.id}/status`, { status: 'bounced' })).status, 400);
+    assert.equal((await call('POST', '/api/subscribers/99999999/status', { status: 'active' })).status, 404);
+
+    // עוזר העיצוב: בדיקת התשובה של הבינה המלאכותית
+    const { checkChanges, checkReview, sameContent, describeDesign, designPrompt } = await import('../src/aidesign.js');
+    const html0 = '<p>פסקה ראשונה</p><p>ציטוט <b>חשוב</b> <a href="https://x.test/a">קישור</a></p>';
+    const dsn = () => { const d = defaultDesign(); d.blocks = [{ type: 'heading', text: 'כותרת', level: 2, align: 'right' }, { type: 'text', html: html0, align: 'right' }, { type: 'button', text: 'לחצו', href: 'https://x.test', bg: '#1b4fd8', color: '#ffffff', align: 'center' }, { type: 'synced', ref: 1 }, { type: 'divider' }]; return d; };
+    assert.ok(sameContent(html0, '<p style="text-align:justify">פסקה ראשונה</p><p style="padding-right:24px">ציטוט <b>חשוב</b> <a href="https://x.test/a">קישור</a></p>'), 'שינוי סגנון בלבד מתקבל');
+    assert.ok(!sameContent(html0, html0.replace('ראשונה', 'אחרת')), 'שינוי מילה נדחה');
+    assert.ok(!sameContent(html0, html0.replace('<b>חשוב</b>', 'חשוב')), 'הסרת תג נדחית');
+    assert.ok(!sameContent(html0, html0.replace('x.test/a', 'evil.test')), 'שינוי קישור נדחה');
+    assert.ok(!sameContent(html0, html0.replace('<p>', '<p onclick="x()">')) && !sameContent(html0, html0 + '<script>1</script>'));
+    const good = '<p style="text-align:justify;">פסקה ראשונה</p><p style="padding-right:24px;">ציטוט <b>חשוב</b> <a href="https://x.test/a">קישור</a></p>';
+    const chk = checkChanges(dsn(), { settings: { fontSize: 18, bg: '#F5F5F5', width: 5000, utm: 'x', font: 'Comic Sans' }, blocks: [
+      { i: 0, set: { align: 'center', size: 26, text: 'כותרת אחרת', spaceBottom: 12 } }, { i: 1, set: { align: 'justify' }, html: good },
+      { i: 2, set: { bg: 'red', radius: 8, href: 'https://evil.test' } }, { i: 3, set: { spaceTop: 10 } }, { i: 9, set: { align: 'left' } }, { i: 4, set: { thick: 2 }, html: '<p>x</p>' }],
+      explain: ['כותרת למרכז', 5, ''] });
+    assert.deepEqual(chk.settings, { fontSize: 18, bg: '#f5f5f5' });
+    assert.deepEqual(chk.blocks, [{ i: 0, type: 'heading', set: { align: 'center', size: 26, spaceBottom: 12 } }, { i: 1, type: 'text', set: { align: 'justify' }, html: good }, { i: 2, type: 'button', set: { radius: 8 } }, { i: 4, type: 'divider', set: { thick: 2 } }]);
+    assert.deepEqual(chk.explain, ['כותרת למרכז']); assert.equal(chk.rejected, 8);
+    assert.equal(checkChanges(dsn(), { blocks: [{ i: 1, html: html0.replace('ראשונה', 'שנייה') }] }).blocks.length, 0, 'html ששינה תוכן לא נכנס');
+    assert.deepEqual(checkReview(dsn(), { score: 7.4, summary: ' טוב ', issues: [{ block: 1, severity: 'high', problem: 'צפוף', fix: 'רווח' }, { block: 44, severity: 'x', problem: 'כללי' }, { problem: '' }] }),
+      { score: 7, summary: 'טוב', issues: [{ block: 1, severity: 'high', problem: 'צפוף', fix: 'רווח' }, { block: null, severity: 'medium', problem: 'כללי', fix: '' }] });
+    const desc = describeDesign(dsn());
+    assert.ok(desc.blocks[1].html === html0 && desc.blocks[3].note && desc.settings.fontSize === 17 && !('utm' in desc.settings));
+    assert.ok(designPrompt('style').includes('אסור לשנות תוכן') && designPrompt('review').includes('ביקורת עיצוב בלבד'));
+
+    // דרך השרת, מול מנוע דמה
+    const httpD = await import('node:http'); let reply = {}; let lastAsk = null;
+    const fakeD = httpD.createServer((req, res) => { let raw = ''; req.on('data', (ch) => { raw += ch; }); req.on('end', () => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.method === 'GET') return res.end(JSON.stringify({ models: [{ name: 'models/gemini-3.8-flash', displayName: 'Flash', supportedGenerationMethods: ['generateContent'] }] }));
+      lastAsk = JSON.parse(raw);
+      res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: typeof reply === 'string' ? reply : JSON.stringify(reply) }] }, finishReason: 'STOP' }] }));
+    }); });
+    process.env.GEMINI_BASE = `http://127.0.0.1:${await listen(fakeD)}`;
+    try {
+      assert.equal((await call('POST', '/api/ai/design', { mode: 'review', design: dsn() })).status, 400, 'בלי מפתח: הודעה ברורה');
+      await ok('PUT', '/api/settings', { aiKey: 'good-key', aiModel: '' });
+      assert.equal((await call('POST', '/api/ai/design', { mode: 'style', design: { blocks: [] } })).status, 400);
+      reply = { score: 6, summary: 'הגליון קריא אבל צפוף', issues: [{ block: 0, severity: 'medium', problem: 'כותרת קטנה', fix: 'להגדיל' }] };
+      let d = await ok('POST', '/api/ai/design', { mode: 'review', prompt: 'בדוק ריווח', design: dsn() });
+      assert.deepEqual([d.review.score, d.review.issues.length, d.review.issues[0].block], [6, 1, 0]);
+      assert.ok(lastAsk.contents[0].parts[0].text.includes('בקשת המשתמש: בדוק ריווח') && lastAsk.contents[0].parts[0].text.includes('"type":"heading"'));
+      reply = { settings: { contentBg: '#fffdf7' }, blocks: [{ i: 1, set: { spaceTop: 16 }, html: good }, { i: 2, set: { href: 'https://evil.test' } }], explain: ['רקע חם יותר'] };
+      d = await ok('POST', '/api/ai/design', { mode: 'style', design: dsn() });
+      assert.deepEqual(d.changes, { settings: { contentBg: '#fffdf7' }, blocks: [{ i: 1, type: 'text', set: { spaceTop: 16 }, html: good }], explain: ['רקע חם יותר'], rejected: 1 });
+      reply = 'לא JSON בכלל';
+      assert.equal((await call('POST', '/api/ai/design', { mode: 'style', design: dsn() })).status, 502);
+    } finally { delete process.env.GEMINI_BASE; fakeD.close(); await ok('PUT', '/api/settings', { clearAiKey: true, aiKey: '', aiModel: '' }); }
+    const js = await (await fetch(`${base}/app.js`)).text();
+    assert.ok(js.includes('ביקורת עיצוב') && js.includes('עיצוב הגליון') && js.includes('quickStatus'));
+  }
+  step('הסרת נמען בלחיצה אחת; עוזר עיצוב: ביקורת, הצעת עיצוב ודחיית שינויים בתוכן');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
