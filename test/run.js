@@ -1765,6 +1765,41 @@ try {
   }
   step('הסרת נמען בלחיצה אחת; עוזר עיצוב: ביקורת, הצעת עיצוב ודחיית שינויים בתוכן');
 
+  // --- גרסה 0.9.27: פעולה מרוכזת על קבוצת תגובה (כל הפותחים לרשימה), והתצוגה המקדימה לא קופצת ---
+  {
+    const l = (await ok('POST', '/api/lists', { name: 'קבוצות תגובה' })).id;
+    await ok('POST', '/api/import', { text: 'g1@x.test\ng2@x.test\ng3@x.test\ng4@x.test', listIds: [l] });
+    const c = await ok('POST', '/api/campaigns', { mode: 'blocks', template: 'blank' });
+    await ok('PUT', `/api/campaigns/${c.id}`, { subject: 'קבוצות', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: defaultDesign(), html: '', listIds: [l] });
+    await ok('POST', `/api/campaigns/${c.id}/send`, {});
+    for (let i = 0; i < 3; i++) await app.worker.tick();
+    const ids = app.db.all('SELECT d.subscriber_id id, s.email FROM deliveries d JOIN subscribers s ON s.id=d.subscriber_id WHERE d.campaign_id=? ORDER BY s.email', c.id);
+    assert.equal(ids.length, 4);
+    app.db.run('UPDATE deliveries SET opened_at=?, opens=1 WHERE campaign_id=? AND subscriber_id=?', 1000, c.id, ids[0].id);
+    app.db.run('UPDATE deliveries SET opened_at=?, opens=3, clicked_at=?, clicks=1 WHERE campaign_id=? AND subscriber_id=?', 1000, 1001, c.id, ids[1].id);
+    const count = async (kind) => (await ok('POST', `/api/campaigns/${c.id}/people/list`, { kind, dryRun: true })).count;
+    assert.deepEqual([await count('opened'), await count('clicked'), await count('opened_not_clicked'), await count('opened_many'), await count('not_opened')], [2, 1, 1, 1, 2]);
+    assert.equal((await ok('GET', `/api/campaigns/${c.id}/people?kind=opened_not_clicked`)).rows[0].email, 'g1@x.test');
+    // רשימה חדשה מכל הפותחים
+    let r = await ok('POST', `/api/campaigns/${c.id}/people/list`, { kind: 'opened', action: 'new', name: 'פותחים של גליון הקבוצות' });
+    assert.deepEqual([r.count, r.changed, r.inList, r.name], [2, 2, 2, 'פותחים של גליון הקבוצות']);
+    assert.equal((await call('POST', `/api/campaigns/${c.id}/people/list`, { kind: 'opened', action: 'new', name: 'פותחים של גליון הקבוצות' })).status, 400, 'שם רשימה שכבר קיים');
+    // הוספה לרשימה קיימת בלי כפילות
+    r = await ok('POST', `/api/campaigns/${c.id}/people/list`, { kind: 'sent', action: 'add', listId: r.listId });
+    assert.deepEqual([r.count, r.changed, r.inList], [4, 2, 4]);
+    // הסרה מרשימה של מי שלא פתח
+    r = await ok('POST', `/api/campaigns/${c.id}/people/list`, { kind: 'not_opened', action: 'remove', listId: r.listId });
+    assert.deepEqual([r.changed, r.inList], [2, 2]);
+    assert.deepEqual(app.db.all('SELECT s.email FROM subscriptions sp JOIN subscribers s ON s.id=sp.subscriber_id WHERE sp.list_id=? ORDER BY s.email', r.listId).map((x) => x.email), ['g1@x.test', 'g2@x.test']);
+    assert.equal(Number(app.db.get('SELECT COUNT(*) n FROM subscriptions WHERE list_id=?', l).n), 4, 'הרשימה המקורית לא השתנתה');
+    assert.equal((await call('POST', `/api/campaigns/${c.id}/people/list`, { kind: 'nope', action: 'add', listId: l })).status, 400);
+    assert.equal((await call('POST', `/api/campaigns/${c.id}/people/list`, { kind: 'opened', action: 'add', listId: 999999 })).status, 404);
+    assert.equal((await call('POST', `/api/campaigns/${c.id}/people/list`, { kind: 'bounced', action: 'add', listId: l })).status, 400, 'קבוצה ריקה');
+    const js = await (await fetch(`${base}/app.js`)).text(); const bj = await (await fetch(`${base}/builder.js`)).text();
+    assert.ok(js.includes('groupAction') && js.includes('פתחו ולא לחצו') && bj.includes('keepScroll') && bj.includes('scrollTo(keepScroll.x, keepScroll.y)'));
+  }
+  step('פעולה מרוכזת על קבוצת תגובה: כל הפותחים לרשימה חדשה או קיימת, והסרה מרשימה');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
