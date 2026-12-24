@@ -142,7 +142,12 @@ function inlineRich(htmlStr, s, extraP = '') {
       return /margin/i.test(a) ? m : `<p${a.replace(/style\s*=\s*"/i, 'style="margin:0 0 1em 0;')}>`;
     })
     .replace(/<a(\s[^>]*)?>/gi, (m, a = '') => (/style\s*=/i.test(a) ? m : `<a${a} style="color:${s.link};text-decoration:underline;">`))
-    .replace(/<img(\s[^>]*)?>/gi, (m, a = '') => (/style\s*=/i.test(a) ? m : `<img${a} style="max-width:100%;height:auto;border:0;">`));
+    // תמונה בתוך טקסט לעולם לא רחבה מהגליון. בלי זה תמונה גדולה מותחת את כל הגליון, ואז שום בלוק לא מגיע מקצה לקצה
+    .replace(/<img(\s[^>]*)?>/gi, (m, a = '') => {
+      if (!/style\s*=/i.test(a)) return `<img${a} style="max-width:100%;height:auto;border:0;">`;
+      if (/max-width/i.test(a)) return m;
+      return `<img${a.replace(/style\s*=\s*(["'])/i, (x, q) => `style=${q}max-width:100%;${/[;"'\s]height\s*:/i.test(a) ? '' : 'height:auto;'}`)}>`;
+    });
 }
 
 function imgTag(src, alt, px, pct) {
