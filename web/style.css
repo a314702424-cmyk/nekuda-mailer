@@ -72,7 +72,8 @@ dialog::backdrop{background:rgba(15,20,40,.45)}
 .block>header{display:flex;align-items:center;gap:6px;padding:7px 10px;background:#fafbfd;border-bottom:1px solid var(--line);border-radius:10px 10px 0 0}
 .block>header b{flex:1;font-size:13px}
 .block>.body{padding:10px 12px}
-.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;align-items:end}
+.fields{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end}
+.fields > *{flex:1 1 140px;min-width:0}
 .fields label{margin:0 0 3px}
 .rte-tools{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px}
 .rte-tools button{padding:3px 9px;font-size:13px;min-width:30px}
@@ -172,9 +173,13 @@ pre.code{direction:ltr;text-align:left;background:#f4f6fa;border:1px solid var(-
 .cc input[type=color]{flex:0 0 auto;width:42px;min-width:42px}
 .rte-tools .cc{border:1px solid var(--line);border-radius:8px;padding:1px 3px;background:#fafbfd}
 .rte-tools .cc .cc-code{width:74px;padding:2px 4px}
-.fields > *:has(> .cc){grid-column:span 2;min-width:0}
-.fields .cc{display:flex;width:100%}
-.fields .cc .cc-code{flex:1 1 60px}
+/* שדה צבע (בוחר, קוד, העתק, הדבק) צריך שורה רחבה משלו, אחרת הכפתורים נשברים לשורות */
+.fields > *:has(.cc){flex:2 1 290px}
+.fields .cc{display:flex;width:100%;flex-wrap:nowrap}
+.fields .cc .cc-code{flex:1 1 70px;width:auto}
+.fields .cc .cc-btn{flex:0 0 auto}
+.fields.bgrow{margin-top:10px}
+.fields.bgrow > *{flex:0 1 380px}
 
 /* גרסה 0.9.8 */
 .pill{display:inline-block;padding:3px 10px;border-radius:999px;background:#eef2fb;border:1px solid var(--line);font-size:13px}

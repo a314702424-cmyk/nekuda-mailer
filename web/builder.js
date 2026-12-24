@@ -340,7 +340,9 @@ export async function mountBuilder(container, design, opts) {
   /** צבע רקע לבלוק, עם אפשרות לחזור ל"ללא". */
   function bgField(b) {
     const c = h('input', { type: 'color', value: b.blockBg || design.settings.contentBg, oninput: (e) => { b.blockBg = e.target.value; changed(); } });
-    return field('רקע הבלוק', h('div', { class: 'row' }, colorCode(c), h('button', { type: 'button', class: 'small', onclick: () => { delete b.blockBg; c.value = design.settings.contentBg; changed(); } }, 'ללא')));
+    const cc = colorCode(c);
+    cc.append(h('button', { type: 'button', class: 'small cc-btn', title: 'בלי צבע רקע לבלוק', onclick: () => { delete b.blockBg; c.value = design.settings.contentBg; c.dispatchEvent(new Event('change')); changed(); } }, 'ללא'));
+    return field('רקע הבלוק', cc);
   }
 
   /**
@@ -405,8 +407,8 @@ export async function mountBuilder(container, design, opts) {
       case 'heading': return [field('טקסט הכותרת', input(b, 'text')), h('div', { class: 'fields' },
         field('רמה', select(b, 'level', [[1, 'ראשית'], [2, 'משנית'], [3, 'קטנה']])), field('יישור', select(b, 'align', ALIGNS.slice(0, 3))),
         field('צבע', input(b, 'color', 'color', { value: b.color || design.settings.color })),
-        field('גודל (0 = לפי הרמה)', input(b, 'size', 'number', { min: 0, max: 60, value: b.size || 0 })), bgField(b))];
-      case 'text': return [richText(b), h('div', { class: 'fields' }, field('יישור', select(b, 'align', ALIGNS)), bgField(b))];
+        field('גודל (0 = לפי הרמה)', input(b, 'size', 'number', { min: 0, max: 60, value: b.size || 0 })))];
+      case 'text': return [richText(b), h('div', { class: 'fields' }, field('יישור', select(b, 'align', ALIGNS)))];
       case 'image': return [field('תמונה', imageField(b)), h('div', { class: 'fields' },
         field('טקסט חלופי (alt)', input(b, 'alt')), field('קישור בלחיצה', input(b, 'href', 'url', { class: 'ltr' })),
         field('רוחב באחוזים', input(b, 'widthPct', 'number', { min: 10, max: 100 })), field('יישור', select(b, 'align', ALIGNS.slice(0, 3))),
@@ -491,7 +493,7 @@ export async function mountBuilder(container, design, opts) {
             h('div', { style: 'margin-top:8px' }, tool('עדכן בכל הגליונות', 'שמירת הבלוק המסונכרן', async () => { await store.update(source.id, source.block); notify('הבלוק המסונכרן עודכן'); }, 'small primary'))]
           : [h('p', { class: 'notice bad' }, 'הבלוק המקורי נמחק. אפשר למחוק את הבלוק הזה מהגליון.')];
       } else {
-        body = [...blockBody(b), visibility(b)];
+        body = [...blockBody(b), b.type !== 'html' ? h('div', { class: 'fields bgrow' }, bgField(b)) : null, visibility(b)].filter(Boolean);
       }
       const saveBtn = store && b.type !== 'synced' ? tool('שמור', 'שמירה לשימוש חוזר', async () => {
         const name = window.prompt('שם לבלוק השמור:', LABELS[b.type]);

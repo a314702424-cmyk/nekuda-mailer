@@ -207,25 +207,44 @@ const TR_STATUS = { none: 'לא תורגם', draft: 'ממתין להגהה וא�
 async function translationsDialog(id, problems = null) {
   const box = h('div', { style: 'min-width:min(620px,88vw)' });
   let busy = false;
+  const status = h('div', { class: 'muted', style: 'min-height:20px;margin:0 0 8px' });
+  /** מתרגם שפה אחת עד שלא נשאר קטע חסר. כל קריאה לשרת מתרגמת חלק ושומרת. מחזיר כמה נשארו. */
+  const runLang = async (t, all, show) => {
+    let first = all; let left = Infinity;
+    for (let i = 0; i < 60; i++) {
+      show(left === Infinity ? `${t.name}: מתרגם…` : `${t.name}: נשארו ${fmt(left)} קטעים`);
+      const r = await api('POST', `/campaigns/${id}/translations/${t.lang}/auto`, { all: first });
+      first = false;
+      if (!r.missing || (!r.done && r.missing >= left)) { left = r.missing; break; }
+      left = r.missing;
+    }
+    show(left ? `${t.name}: נשארו ${fmt(left)} קטעים` : `${t.name}: מוכן`);
+    return left;
+  };
   const draw = async () => {
     const d = await api('GET', `/campaigns/${id}/translations`);
+    // שתי השפות במקביל: חצי מהזמן לעומת תרגום שפה אחרי שפה
+    const both = safe(async () => {
+      if (busy) return;
+      const todo = d.langs.filter((t) => !t.exists || t.missing);
+      if (!todo.length) { toast('שתי השפות כבר מתורגמות במלואן'); return; }
+      busy = true; const lines = {}; const started = Date.now();
+      const show = (lang) => (txt) => { lines[lang] = txt; status.textContent = Object.values(lines).join(' · '); };
+      try {
+        const left = await Promise.all(todo.map((t) => runLang(t, !t.exists, show(t.lang))));
+        const sum = left.reduce((a, n) => a + n, 0);
+        toast(sum ? `התרגום נעצר, נשארו ${fmt(sum)} קטעים. אפשר ללחוץ שוב או להשלים ביד בהגהה` : `התרגום מוכן להגהה (${Math.max(1, Math.round((Date.now() - started) / 1000))} שניות)`, !!sum);
+      } finally { busy = false; status.textContent = ''; await draw(); }
+    });
     const card = (t) => {
       const progress = h('span', { class: 'muted small-note' });
       const auto = (all) => safe(async () => {
         if (busy) return;
         if (all && t.exists && !window.confirm(`לתרגם מחדש את כל הגליון ל${t.name}? תיקוני הגהה שנעשו בתרגום הזה יימחקו.`)) return;
-        busy = true;
+        busy = true; const started = Date.now();
         try {
-          // כל קריאה מתרגמת חלק ושומרת. ממשיכים עד שלא נשאר קטע חסר
-          let first = all; let left = Infinity;
-          for (let i = 0; i < 60; i++) {
-            progress.textContent = left === Infinity ? 'מתרגם…' : `מתרגם… נשארו ${fmt(left)} קטעים`;
-            const r = await api('POST', `/campaigns/${id}/translations/${t.lang}/auto`, { all: first });
-            first = false;
-            if (!r.missing || (!r.done && r.missing >= left)) { left = r.missing; break; }
-            left = r.missing;
-          }
-          toast(left ? `התרגום נעצר, נשארו ${fmt(left)} קטעים. אפשר ללחוץ שוב או להשלים ביד בהגהה` : `התרגום ל${t.name} מוכן להגהה`, !!left);
+          const left = await runLang(t, all, (txt) => { progress.textContent = txt; });
+          toast(left ? `התרגום נעצר, נשארו ${fmt(left)} קטעים. אפשר ללחוץ שוב או להשלים ביד בהגהה` : `התרגום ל${t.name} מוכן להגהה (${Math.max(1, Math.round((Date.now() - started) / 1000))} שניות)`, !!left);
         } finally { busy = false; await draw(); }
       });
       return h('div', { class: 'card', style: 'margin:0 0 10px' },
@@ -248,6 +267,8 @@ async function translationsDialog(id, problems = null) {
       h('p', { class: 'muted' }, 'הגליון מתורגם קטע אחרי קטע. אחרי התרגום האוטומטי עוברים על התרגום בהגהה, מתקנים ומאשרים. רק תרגום מאושר מוצג לנמענים.'),
       d.hasButtons.length ? null : h('div', { class: 'notice' }, 'בגליון אין עדיין בלוק "כפתורי שפה". כדי שהנמענים יגיעו לתרגום, מוסיפים בעורך את הבלוק "+ כפתורי שפה" (הוא נכנס לראש הגליון).'),
       d.ai ? null : h('div', { class: 'notice' }, 'לא הוגדר מפתח AI, ולכן אין תרגום אוטומטי. אפשר לתרגם ביד, או להוסיף מפתח במסך ההגדרות.'),
+      d.ai && d.langs.some((t) => !t.exists || t.missing) ? h('div', { class: 'row', style: 'margin:0 0 10px' }, h('button', { class: 'primary', onclick: both }, 'תרגום אוטומטי לשתי השפות')) : null,
+      status,
       d.langs.map(card)].flat().filter(Boolean));
   };
   await draw();
