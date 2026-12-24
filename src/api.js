@@ -10,6 +10,7 @@ import { checkEmail, extractLinks } from '../web/shared/check.js';
 import { campaignHtml, makeToken, personalize, prepareCampaign, syncedBlocks, translatedHtml } from './track.js';
 import { LANGS, LANG_IDS, segments, langButtons } from '../web/shared/translate.js';
 import { describeDesign, designPrompt, checkChanges, checkReview } from './aidesign.js';
+import { segmentIds, SegmentError } from './segment.js';
 import { campaignReport, pollReport } from './report.js';
 import { findDomainFixes, applyDomainFixes, cleanDomain } from './domainfix.js';
 import { startScan, scanSummary, applyScan, KINDS } from './cleanup.js';
@@ -459,6 +460,134 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
       }
     });
     json(res, { count });
+  });
+
+  // ---------- פעולות מרוכזות: סינון חופשי של נמענים (וגם / או) ופעולה על כל מי שנמצא ----------
+  const has = (user, perm) => user.role === 'admin' || (user.perms || []).includes(perm);
+  const seg = (filter) => { try { return segmentIds(filter, now()); } catch (e) { if (e instanceof SegmentError) throw new HttpError(400, e.message); throw e; } };
+  // הנתונים שממלאים את תיבות הבחירה במסך: רשימות, גליונות שנשלחו והקישורים שלהם
+  api('GET', '/bulk/options', ({ res, query }) => {
+    const cid = Number(query.get('links')) || 0;
+    if (cid) return json(res, { links: db.all('SELECT id, url, clicks FROM links WHERE campaign_id=? ORDER BY clicks DESC, id LIMIT 200', cid).map((l) => ({ id: l.id, url: l.url, clicks: Number(l.clicks) })) });
+    json(res, {
+      lists: db.all('SELECT l.id, l.name, (SELECT COUNT(*) FROM subscriptions sp WHERE sp.list_id=l.id) n FROM lists l ORDER BY l.name').map((l) => ({ ...l, n: Number(l.n) })),
+      campaigns: db.all("SELECT id, subject, status, started_at FROM campaigns WHERE started_at IS NOT NULL ORDER BY started_at DESC LIMIT 300"),
+      total: Number(db.get('SELECT COUNT(*) n FROM subscribers').n),
+    });
+  });
+  api('POST', '/bulk/count', ({ res, body }) => {
+    const q = seg(body.filter);
+    const count = q.random ? Math.min(q.random, Number(db.get(`SELECT COUNT(*) n FROM (${q.sql.replace(/ ORDER BY random\(\) LIMIT \?$/, '')})`, ...q.params.slice(0, -1)).n))
+      : Number(db.get(`SELECT COUNT(*) n FROM (${q.sql})`, ...q.params).n);
+    const sample = db.all(`SELECT s.id, s.email, s.name, s.status, s.created_at, s.last_open_at FROM subscribers s WHERE s.id IN (${q.sql}) ORDER BY s.id DESC LIMIT 25`, ...q.params);
+    const byStatus = {};
+    if (!q.random) for (const r of db.all(`SELECT s.status, COUNT(*) n FROM subscribers s WHERE s.id IN (${q.sql}) GROUP BY s.status`, ...q.params)) byStatus[r.status] = Number(r.n);
+    json(res, { count, sample, byStatus, all: q.empty && !q.random });
+  });
+  api('POST', '/bulk/export', ({ res, body }) => {
+    const q = seg(body.filter);
+    const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const day = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 10) : '');
+    const rows = db.all(`SELECT s.email, s.name, s.status, s.source, s.created_at, s.last_open_at, s.last_click_at, s.unsubscribed_at,
+      (SELECT group_concat(l.name, ' | ') FROM subscriptions sp JOIN lists l ON l.id=sp.list_id WHERE sp.subscriber_id=s.id) lists
+      FROM subscribers s WHERE s.id IN (${q.sql}) ORDER BY s.email`, ...q.params);
+    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="segment.csv"', 'Cache-Control': 'no-store' });
+    res.write('\ufeffemail,name,status,source,created,last_open,last_click,unsubscribed,lists\r\n');
+    for (const r of rows) res.write([r.email, r.name, r.status, r.source, day(r.created_at), day(r.last_open_at), day(r.last_click_at), day(r.unsubscribed_at), r.lists].map(cell).join(',') + '\r\n');
+    res.end();
+  });
+  api('POST', '/bulk/run', ({ req, res, body, user }) => {
+    const q = seg(body.filter);
+    need(!q.empty || q.random || body.all === true, 'לא נבחר אף תנאי. כדי לפעול על כל הנמענים יש לאשר זאת במפורש');
+    const action = String(body.action || '');
+    if (action === 'delete') guardDelete(user, req.headers['x-confirm-delete']);
+    if (action === 'queueAdd' || action === 'queueRemove') need(has(user, 'campaigns.send'), 'אין לך הרשאה לשלוח גליונות', 403);
+    const out = db.tx(() => {
+      // הקבוצה נשמרת פעם אחת, כדי שכל שלבי הפעולה יחולו בדיוק על אותם נמענים (חשוב בבחירה אקראית)
+      db.run('DROP TABLE IF EXISTS temp.nm_seg');
+      db.run('CREATE TEMP TABLE nm_seg(id INTEGER PRIMARY KEY)');
+      db.run(`INSERT INTO nm_seg ${q.sql}`, ...q.params);
+      const count = Number(db.get('SELECT COUNT(*) n FROM nm_seg').n);
+      need(count, 'אין נמענים שמתאימים לסינון');
+      const r = { count, changed: 0, action };
+      const listOf = () => { const l = db.get('SELECT id, name FROM lists WHERE id=?', Number(body.listId) || 0); need(l, 'הרשימה לא נמצאה', 404); return l; };
+      const campOf = () => {
+        const c = db.get('SELECT * FROM campaigns WHERE id=?', Number(body.campaignId) || 0);
+        need(c, 'הגליון לא נמצא', 404);
+        need(!c.auto, 'הגליון הזה משמש אוטומציה', 409);
+        return c;
+      };
+      switch (action) {
+        case 'addToList': { const l = listOf(); r.changed = Number(db.run('INSERT OR IGNORE INTO subscriptions(subscriber_id, list_id, created_at) SELECT id, ?, ? FROM nm_seg', l.id, now()).changes); r.name = l.name; break; }
+        case 'newList': {
+          const name = str(body.name, 120).trim();
+          need(name, 'חסר שם לרשימה החדשה');
+          need(!db.get('SELECT 1 x FROM lists WHERE name=?', name), 'כבר יש רשימה בשם הזה');
+          const id = Number(db.run('INSERT INTO lists(name, description, color, created_at) VALUES(?,?,?,?)', name, 'נוצרה בפעולה מרוכזת', '#4f6bed', now()).lastInsertRowid);
+          r.changed = Number(db.run('INSERT OR IGNORE INTO subscriptions(subscriber_id, list_id, created_at) SELECT id, ?, ? FROM nm_seg', id, now()).changes); r.name = name; r.listId = id; break;
+        }
+        case 'removeFromList': { const l = listOf(); r.changed = Number(db.run('DELETE FROM subscriptions WHERE list_id=? AND subscriber_id IN (SELECT id FROM nm_seg)', l.id).changes); r.name = l.name; break; }
+        case 'removeFromAll': r.changed = Number(db.run('DELETE FROM subscriptions WHERE subscriber_id IN (SELECT id FROM nm_seg)').changes); break;
+        case 'unsubscribe': r.changed = Number(db.run("UPDATE subscribers SET status='unsubscribed', unsubscribed_at=COALESCE(unsubscribed_at, ?) WHERE status<>'unsubscribed' AND id IN (SELECT id FROM nm_seg)", now()).changes); break;
+        case 'activate': r.changed = Number(db.run("UPDATE subscribers SET status='active', unsubscribed_at=NULL, soft_bounces=0 WHERE status<>'active' AND id IN (SELECT id FROM nm_seg)").changes); break;
+        case 'block': r.changed = Number(db.run("UPDATE subscribers SET status='blocked' WHERE status<>'blocked' AND id IN (SELECT id FROM nm_seg)").changes); break;
+        case 'delete':
+          r.changed = Number(db.run('DELETE FROM subscribers WHERE id IN (SELECT id FROM nm_seg)').changes);
+          db.run('DELETE FROM subscriptions WHERE subscriber_id IN (SELECT id FROM nm_seg)');
+          break;
+        case 'queueAdd': {
+          // הוספת הנמענים לתור של גליון שכבר נשלח או נמצא בשליחה. רק פעילים, ומי שכבר קיבל או ממתין לא נכנס שוב
+          const c = campOf();
+          need(['sending', 'paused', 'sent'].includes(c.status), 'אפשר להוסיף לתור רק של גליון שכבר נשלח או נמצא בשליחה. גליון חדש שולחים לרשימה ממסך העריכה', 409);
+          if (!c.prepared_html && !c.imported_from) prepareCampaign(db, c);
+          r.changed = Number(db.run("INSERT OR IGNORE INTO deliveries(campaign_id, subscriber_id) SELECT ?, s.id FROM subscribers s WHERE s.status='active' AND s.id IN (SELECT id FROM nm_seg)", c.id).changes);
+          if (String(c.subject_b || '').trim()) db.run("UPDATE deliveries SET variant = CASE WHEN subscriber_id % 2 = 0 THEN 'a' ELSE 'b' END WHERE campaign_id=? AND variant=''", c.id);
+          if (r.changed && c.status === 'sent') db.run("UPDATE campaigns SET status='sending', finished_at=NULL, updated_at=? WHERE id=?", now(), c.id);
+          r.name = c.subject; r.paused = c.status === 'paused';
+          break;
+        }
+        case 'queueRemove': { const c = campOf(); r.changed = Number(db.run("DELETE FROM deliveries WHERE campaign_id=? AND status='pending' AND subscriber_id IN (SELECT id FROM nm_seg)", c.id).changes); r.name = c.subject; break; }
+        default: need(false, 'פעולה לא מוכרת');
+      }
+      db.run('DROP TABLE IF EXISTS temp.nm_seg');
+      return r;
+    });
+    json(res, out);
+  });
+  // סינונים שמורים
+  api('GET', '/bulk/filters', ({ res }) => json(res, db.all('SELECT * FROM saved_filters ORDER BY name').map((f) => { let filter = null; try { filter = JSON.parse(f.filter); } catch { filter = { groups: [] }; } return { id: f.id, name: f.name, filter, updatedAt: f.updated_at }; })));
+  api('POST', '/bulk/filters', ({ res, body }) => {
+    const name = str(body.name, 100).trim();
+    need(name, 'חסר שם לסינון');
+    seg(body.filter);
+    const text = JSON.stringify({ groups: body.filter.groups || [], random: Number(body.filter.random) || 0 });
+    const old = db.get('SELECT id FROM saved_filters WHERE name=?', name);
+    if (old) db.run('UPDATE saved_filters SET filter=?, updated_at=? WHERE id=?', text, now(), old.id);
+    else db.run('INSERT INTO saved_filters(name, filter, updated_at) VALUES(?,?,?)', name, text, now());
+    json(res, { ok: true, replaced: !!old });
+  });
+  api('DELETE', '/bulk/filters/:id', ({ res, params }) => { db.run('DELETE FROM saved_filters WHERE id=?', int(params.id)); json(res, { ok: true }); });
+
+  // ---------- השוואת גליונות: טבלה אחת עם הנתונים של כל הגליונות שנשלחו ----------
+  api('GET', '/stats/overview', ({ res, query, user }) => {
+    const rows = db.all(`SELECT c.id, c.subject, c.status, c.started_at,
+      (SELECT COUNT(*) FROM deliveries d WHERE d.campaign_id=c.id AND d.sent_at IS NOT NULL) sent,
+      (SELECT COUNT(*) FROM deliveries d WHERE d.campaign_id=c.id AND d.opened_at IS NOT NULL) opened,
+      (SELECT COUNT(*) FROM deliveries d WHERE d.campaign_id=c.id AND d.clicked_at IS NOT NULL) clicked,
+      (SELECT COUNT(*) FROM deliveries d WHERE d.campaign_id=c.id AND d.unsubscribed_at IS NOT NULL) unsubscribed,
+      (SELECT COUNT(*) FROM deliveries d WHERE d.campaign_id=c.id AND d.status='bounced') bounced,
+      (SELECT COUNT(*) FROM deliveries d WHERE d.campaign_id=c.id AND d.status='failed') failed,
+      (SELECT COUNT(*) FROM deliveries d WHERE d.campaign_id=c.id AND d.status='pending') pending
+      FROM campaigns c WHERE c.started_at IS NOT NULL AND COALESCE(c.auto,0)=0 ORDER BY c.started_at DESC LIMIT 300`)
+      .map((r) => ({ ...r, sent: Number(r.sent), opened: Number(r.opened), clicked: Number(r.clicked), unsubscribed: Number(r.unsubscribed), bounced: Number(r.bounced), failed: Number(r.failed), pending: Number(r.pending) }));
+    if (query.get('format') !== 'csv') return json(res, { rows });
+    need(has(user, 'stats.export'), 'אין לך הרשאה לייצא נתונים', 403);
+    const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const pct = (a, b) => (b ? (a / b * 100).toFixed(1) + '%' : '');
+    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="campaigns.csv"', 'Cache-Control': 'no-store' });
+    res.write('\ufeffנושא,תאריך,נשלחו,נפתחו,אחוז פתיחה,לחצו,אחוז לחיצה,הסירו,קפצו,נכשלו,ממתינים\r\n');
+    for (const r of rows) res.write([r.subject, r.started_at ? new Date(r.started_at * 1000).toISOString().slice(0, 10) : '', r.sent, r.opened, pct(r.opened, r.sent), r.clicked, pct(r.clicked, r.sent), r.unsubscribed, r.bounced, r.failed, r.pending].map(cell).join(',') + '\r\n');
+    res.end();
   });
 
   const saveSubscriber = (id, body) => {

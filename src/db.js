@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS translations(
   campaign_id INTEGER NOT NULL, lang TEXT NOT NULL, token TEXT NOT NULL UNIQUE, subject TEXT NOT NULL DEFAULT '',
   segs TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'draft', updated_at INTEGER NOT NULL,
   PRIMARY KEY(campaign_id, lang));
+CREATE TABLE IF NOT EXISTS saved_filters(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, filter TEXT NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS campaign_versions(
   id INTEGER PRIMARY KEY, campaign_id INTEGER NOT NULL, saved_at INTEGER NOT NULL, snapshot TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS campaign_versions_c ON campaign_versions(campaign_id, id);
