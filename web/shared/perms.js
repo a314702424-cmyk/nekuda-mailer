@@ -34,7 +34,7 @@ const RULES = [
   [/^\/campaigns\/:id\/check$/, 'campaigns.view'],
   [/^\/campaigns/, { GET: 'campaigns.view', _: 'campaigns.edit' }],
   [/^\/ai\/test$/, 'settings.manage'],
-  [/^\/ai$/, 'campaigns.edit'],
+  [/^\/ai(\/design)?$/, 'campaigns.edit'],
   [/^\/queue\/(extra|domains)$/, 'campaigns.send'],
   [/^\/queue$/, 'campaigns.view'],
   [/^\/automations/, { GET: 'campaigns.view', _: 'campaigns.send' }],
