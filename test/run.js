@@ -1898,6 +1898,20 @@ try {
   }
   step('פעולות מרוכזות: סינון וגם/או לפי רשימה, תגובה, קישור, פעילות, תאריך ושדה; פעולות, ייצוא וסינון שמור; השוואת גליונות');
 
+  // --- גרסה 0.9.29: תמונה גדולה בתוך טקסט לא מותחת את הגליון ---
+  {
+    const d = defaultDesign(); d.settings.width = 680;
+    d.blocks = [{ type: 'image', src: 'https://x.test/top.jpg', fullBleed: true, widthPct: 400, align: 'right' },
+      { type: 'text', html: '<p><img src="https://x.test/big.jpg" style="border: 0px;"></p><p><img src="https://x.test/b.jpg"></p><p><img src="https://x.test/c.jpg" style="width:300px;height:200px"></p><p><img src="https://x.test/d.jpg" style="max-width:50%"></p>' }];
+    const out = renderDesign(d, {});
+    assert.ok(out.includes('<img src="https://x.test/big.jpg" style="max-width:100%;height:auto;border: 0px;">'), 'תמונה עם עיצוב משלה מקבלת הגבלת רוחב');
+    assert.ok(out.includes('<img src="https://x.test/b.jpg" style="max-width:100%;height:auto;border:0;">'));
+    assert.ok(out.includes('<img src="https://x.test/c.jpg" style="max-width:100%;width:300px;height:200px">'), 'גובה שנקבע ביד נשמר');
+    assert.ok(out.includes('<img src="https://x.test/d.jpg" style="max-width:50%">'), 'הגבלה קיימת לא משתנה');
+    assert.ok(out.includes('width="680" style="display:block;width:100%;max-width:680px;'), 'תמונה מקצה לקצה ברוחב הגליון, גם כשהוקלד אחוז גדול מ-100');
+  }
+  step('תמונה בתוך טקסט מוגבלת לרוחב הגליון');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
