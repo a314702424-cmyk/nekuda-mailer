@@ -81,8 +81,8 @@ function dialog(title, body, actions) {
 }
 
 // ---------- מסגרת וניווט ----------
-const NAV = [['#/', 'לוח בקרה', null], ['#/campaigns', 'גליונות', 'campaigns.view'], ['#/queue', 'תור שליחה', 'campaigns.view'], ['#/automations', 'אוטומציות', 'campaigns.view'], ['#/subscribers', 'נמענים', 'subscribers.view'],
-  ['#/lists', 'רשימות תפוצה', 'lists.view'], ['#/import', 'ייבוא', 'subscribers.import'], ['#/settings', 'הגדרות', 'settings.manage'], ['#/users', 'משתמשים', 'users.manage']];
+const NAV = [['#/', 'לוח בקרה', null], ['#/campaigns', 'גליונות', 'campaigns.view'], ['#/queue', 'תור שליחה', 'campaigns.view'], ['#/automations', 'אוטומציות', 'campaigns.view'], ['#/subscribers', 'נמענים', 'subscribers.view'], ['#/bulk', 'פעולות מרוכזות', 'subscribers.view'],
+  ['#/lists', 'רשימות תפוצה', 'lists.view'], ['#/compare', 'השוואת גליונות', 'stats.view'], ['#/import', 'ייבוא', 'subscribers.import'], ['#/settings', 'הגדרות', 'settings.manage'], ['#/users', 'משתמשים', 'users.manage']];
 
 function shell(content) {
   const here = location.hash || '#/';
@@ -759,6 +759,169 @@ function peopleCard(id) {
   return h('div', { class: 'card' }, h('h2', {}, 'נמענים לפי תגובה'), tabs, out);
 }
 
+// ---------- פעולות מרוכזות: סינון חופשי של נמענים ופעולה על כל מי שנמצא ----------
+async function bulkPage() {
+  const [opt, saved] = await Promise.all([api('GET', '/bulk/options'), api('GET', '/bulk/filters')]);
+  const sel = (items, value) => h('select', {}, items.map(([v, label]) => h('option', { value: v, selected: String(v) === String(value) }, label)));
+  const listSel = (v) => sel(opt.lists.length ? opt.lists.map((l) => [l.id, `${l.name} (${fmt(l.n)})`]) : [['', 'אין רשימות']], v);
+  const campSel = (v) => sel(opt.campaigns.length ? opt.campaigns.map((c) => [c.id, `${c.subject || '(ללא נושא)'} · ${date(c.started_at).split(',')[0]}`]) : [['', 'אין גליונות שנשלחו']], v);
+  const num = (v, w = 80) => h('input', { type: 'number', min: 1, value: v || '', style: `width:${w}px` });
+  // כל סוג תנאי: התווית שלו, ואיך בונים את השדות שלו. build מחזיר [אלמנטים, פונקציה שמחזירה את התנאי]
+  const TYPES = {
+    list: ['שייכות לרשימת תפוצה', (c) => { const op = sel([['in', 'נמצא ברשימה'], ['notin', 'לא נמצא ברשימה']], c.op); const l = listSel(c.listId); return [[op, l], () => ({ t: 'list', op: op.value, listId: Number(l.value) })]; }],
+    nolist: ['לא שייך לאף רשימה', () => [[], () => ({ t: 'nolist' })]],
+    status: ['מצב הנמען', (c) => { const op = sel([['is', 'הוא'], ['not', 'אינו']], c.op); const v = sel(Object.entries(SUB_STATUS).map(([k, x]) => [k, x[0]]), c.value); return [[op, v], () => ({ t: 'status', op: op.value, value: v.value })]; }],
+    campaign: ['תגובה לגליון', (c) => {
+      const op = sel([['opened', 'פתח'], ['nopened', 'קיבל ולא פתח'], ['clicked', 'לחץ על קישור'], ['nclicked', 'קיבל ולא לחץ'], ['openednoclick', 'פתח ולא לחץ'], ['received', 'קיבל'], ['nreceived', 'לא קיבל'], ['bounced', 'קפץ'], ['failed', 'נכשל'], ['pending', 'ממתין בתור'], ['unsubscribed', 'הסיר את עצמו דרכו']], c.op);
+      const cs = campSel(c.campaignId); return [[op, h('span', { class: 'muted' }, 'את הגליון'), cs], () => ({ t: 'campaign', op: op.value, campaignId: Number(cs.value) })];
+    }],
+    link: ['לחיצה על קישור מסוים', (c) => {
+      const op = sel([['clicked', 'לחץ על'], ['nclicked', 'קיבל ולא לחץ על']], c.op); const cs = campSel(c.campaignId); const ls = h('select', { style: 'max-width:320px' });
+      const fill = safe(async () => { if (!cs.value) return; const r = await api('GET', `/bulk/options?links=${cs.value}`); ls.replaceChildren(...(r.links.length ? r.links.map((l) => h('option', { value: l.id, selected: l.id === c.linkId }, `${l.url.replace(/^https?:\/\//, '').slice(0, 60)} (${fmt(l.clicks)})`)) : [h('option', { value: '' }, 'אין קישורים בגליון הזה')])); });
+      cs.onchange = fill; fill();
+      return [[op, h('span', { class: 'muted' }, 'קישור בגליון'), cs, ls], () => ({ t: 'link', op: op.value, campaignId: Number(cs.value), linkId: Number(ls.value) })];
+    }],
+    activity: ['פעילות בגליונות האחרונים', (c) => {
+      const op = sel([['openedatleast', 'פתח לפחות'], ['clickedatleast', 'לחץ לפחות ב-'], ['receivedatleast', 'קיבל לפחות'], ['openednone', 'קיבל ולא פתח אף אחד'], ['receivednone', 'לא קיבל אף אחד']], c.op);
+      const n = num(c.n || 1, 64); const last = num(c.last || 5, 64); const nWrap = h('span', {}, n, ' ');
+      const sync = () => { nWrap.style.display = /atleast/.test(op.value) ? '' : 'none'; }; op.onchange = sync; sync();
+      return [[op, nWrap, h('span', { class: 'muted' }, 'מתוך'), last, h('span', { class: 'muted' }, 'הגליונות האחרונים')], () => ({ t: 'activity', op: op.value, n: Number(n.value), last: Number(last.value) })];
+    }],
+    date: ['תאריך', (c) => {
+      const f = sel([['created_at', 'תאריך ההצטרפות'], ['last_open_at', 'פתיחה אחרונה'], ['last_click_at', 'לחיצה אחרונה'], ['unsubscribed_at', 'תאריך ההסרה']], c.field);
+      const op = sel([['lastdays', 'ב-X הימים האחרונים'], ['olderdays', 'לפני יותר מ-X ימים, או אף פעם'], ['before', 'לפני התאריך'], ['after', 'אחרי התאריך'], ['never', 'אף פעם'], ['ever', 'קיים (אי פעם)']], c.op);
+      const days = num((/days/.test(c.op || '') && c.value) || 30); const d = h('input', { type: 'date', value: /before|after/.test(c.op || '') ? c.value : '' });
+      const sync = () => { days.style.display = /days/.test(op.value) ? '' : 'none'; d.style.display = /before|after/.test(op.value) ? '' : 'none'; }; op.onchange = sync; sync();
+      return [[f, op, days, d], () => ({ t: 'date', field: f.value, op: op.value, value: /days/.test(op.value) ? Number(days.value) : d.value })];
+    }],
+    field: ['שדה של הנמען', (c) => {
+      const f = sel([['email', 'כתובת מייל'], ['name', 'שם'], ['source', 'מקור']], c.field);
+      const op = sel([['contains', 'מכיל'], ['ncontains', 'לא מכיל'], ['eq', 'שווה ל'], ['neq', 'שונה מ'], ['starts', 'מתחיל ב'], ['ends', 'מסתיים ב'], ['empty', 'ריק'], ['nempty', 'לא ריק']], c.op);
+      const v = h('input', { type: 'text', value: c.value || '', placeholder: 'למשל: @gmail.com', style: 'width:200px' });
+      const sync = () => { v.style.display = /empty/.test(op.value) ? 'none' : ''; }; op.onchange = sync; sync();
+      return [[f, op, v], () => ({ t: 'field', field: f.value, op: op.value, value: v.value })];
+    }],
+  };
+  let groups = [[]]; let random = 0;
+  const groupsBox = h('div'); const result = h('div'); const randomBox = num(0, 100);
+  const rows = []; // לכל קבוצה: רשימת פונקציות שמחזירות את התנאי
+  const collect = () => ({ groups: rows.map((g) => g.map((get) => get())).filter((g) => g.length), random: Number(randomBox.value) || 0 });
+  const draw = () => {
+    rows.length = 0;
+    groupsBox.replaceChildren(...groups.flatMap((g, gi) => {
+      const getters = []; rows.push(getters);
+      const add = sel([['', '+ הוספת תנאי…'], ...Object.entries(TYPES).map(([k, v]) => [k, v[0]])], '');
+      add.onchange = () => { if (!add.value) return; groups = collect().groups; while (groups.length <= gi) groups.push([]); groups[gi].push({ t: add.value }); draw(); };
+      const card = h('div', { class: 'card seg-group' },
+        g.length ? g.map((c, ci) => {
+          const [els, get] = TYPES[c.t][1](c); getters.push(get);
+          return h('div', { class: 'seg-row' }, h('b', { class: 'seg-and' }, ci ? 'וגם' : 'נמענים ש'), h('span', { class: 'seg-type' }, TYPES[c.t][0] + ':'), ...els,
+            h('button', { class: 'small', title: 'הסרת התנאי', onclick: () => { const cur = collect().groups; cur[gi].splice(ci, 1); groups = cur.filter((x, i) => x.length || i === 0); if (!groups.length) groups = [[]]; draw(); } }, '✕'));
+        }) : h('p', { class: 'muted', style: 'margin:0 0 8px' }, gi ? 'קבוצה ריקה. מוסיפים תנאי, או מתעלמים ממנה.' : 'בלי תנאים הסינון כולל את כל הנמענים.'),
+        h('div', { class: 'row', style: 'margin-top:6px' }, add));
+      return gi < groups.length - 1 ? [card, h('div', { class: 'seg-or' }, 'או')] : [card];
+    }));
+  };
+  const count = safe(async () => {
+    const filter = collect();
+    const r = await api('POST', '/bulk/count', { filter });
+    result.replaceChildren(h('div', { class: 'card' },
+      h('div', { class: 'row', style: 'align-items:center;gap:10px;flex-wrap:wrap' }, h('h2', { style: 'margin:0' }, `${fmt(r.count)} נמענים מתאימים`),
+        Object.entries(r.byStatus).map(([k, n]) => h('span', { class: 'tag ' + (SUB_STATUS[k]?.[1] || '') }, `${SUB_STATUS[k]?.[0] || k}: ${fmt(n)}`)),
+        r.all ? h('span', { class: 'tag warn' }, 'אין תנאים: כל הנמענים') : null),
+      r.sample.length ? h('div', { class: 'scroll', style: 'margin-top:10px;max-height:260px;overflow:auto' }, h('table', { class: 'data' },
+        h('tr', {}, ['כתובת מייל', 'שם', 'מצב', 'נוסף', 'פתיחה אחרונה'].map((t) => h('th', {}, t))),
+        r.sample.map((x) => h('tr', {}, h('td', { class: 'ltr' }, x.email), h('td', {}, x.name), h('td', {}, tag(SUB_STATUS, x.status)), h('td', { class: 'num' }, date(x.created_at)), h('td', { class: 'num' }, date(x.last_open_at)))))) : null,
+      r.count > r.sample.length ? h('p', { class: 'muted small-note' }, `מוצגים ${r.sample.length} לדוגמה. הפעולה חלה על כל ${fmt(r.count)}.`) : null,
+      r.count ? actionsCard(filter, r) : null));
+    result.scrollIntoView({ block: 'nearest' });
+  });
+  const actionsCard = (filter, r) => {
+    const ACTIONS = [['addToList', 'הוספה לרשימת תפוצה'], ['newList', 'יצירת רשימה חדשה מהנמענים'], ['removeFromList', 'הסרה מרשימת תפוצה'], ['removeFromAll', 'הסרה מכל הרשימות'],
+      ['unsubscribe', 'סימון כ"הוסר" (לא יקבלו יותר)'], ['activate', 'החזרה למצב "פעיל"'], ['block', 'חסימה'],
+      ...(can('campaigns.send') ? [['queueAdd', 'הוספה לתור של גליון (שליחה אליהם)'], ['queueRemove', 'הוצאה מהתור של גליון']] : []),
+      ...(isAdmin() ? [['delete', 'מחיקה לצמיתות']] : [])];
+    const action = sel(ACTIONS, 'addToList'); const l = listSel(); const cs = campSel(); const name = h('input', { type: 'text', placeholder: 'שם הרשימה החדשה', style: 'width:220px' });
+    const sync = () => { l.style.display = /^(addToList|removeFromList)$/.test(action.value) ? '' : 'none'; cs.style.display = /^queue/.test(action.value) ? '' : 'none'; name.style.display = action.value === 'newList' ? '' : 'none'; };
+    action.onchange = sync; sync();
+    const run = safe(async () => {
+      const label = ACTIONS.find(([k]) => k === action.value)[1];
+      let headers;
+      if (action.value === 'delete') { headers = await confirmDelete(`למחוק לצמיתות ${fmt(r.count)} נמענים?`); if (!headers) return; }
+      else if (!window.confirm(`${label}\n\nהפעולה תחול על ${fmt(r.count)} נמענים. להמשיך?`)) return;
+      const out = await api('POST', '/bulk/run', { filter, all: r.all, action: action.value, listId: Number(l.value), campaignId: Number(cs.value), name: name.value }, { headers });
+      const MSG = { addToList: `${fmt(out.changed)} נמענים נוספו לרשימה "${out.name}"`, newList: `נוצרה הרשימה "${out.name}" עם ${fmt(out.changed)} נמענים`, removeFromList: `${fmt(out.changed)} נמענים הוסרו מהרשימה "${out.name}"`,
+        removeFromAll: `הוסרו ${fmt(out.changed)} שיוכים לרשימות`, unsubscribe: `${fmt(out.changed)} נמענים סומנו "הוסר"`, activate: `${fmt(out.changed)} נמענים חזרו למצב פעיל`, block: `${fmt(out.changed)} נמענים נחסמו`,
+        delete: `${fmt(out.changed)} נמענים נמחקו`, queueAdd: `${fmt(out.changed)} נמענים נכנסו לתור של "${out.name}"${out.paused ? '. הגליון מושהה: כדי לשלוח לוחצים "המשך שליחה" בתור' : ''}`, queueRemove: `${fmt(out.changed)} נמענים הוצאו מהתור של "${out.name}"` };
+      toast(MSG[out.action] + (out.changed < out.count && !/^(delete)$/.test(out.action) ? ` (מתוך ${fmt(out.count)}; אצל השאר לא היה מה לשנות)` : ''));
+      const fresh = await api('GET', '/bulk/options'); Object.assign(opt, fresh); count();
+    });
+    const exportCsv = safe(async () => {
+      const res = await fetch('/api/bulk/export', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'nm' }, body: JSON.stringify({ filter }) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'הייצוא נכשל');
+      const a = h('a', { href: URL.createObjectURL(await res.blob()), download: 'segment.csv' }); document.body.append(a); a.click(); a.remove();
+    });
+    return h('div', { class: 'seg-actions' }, h('h3', { style: 'margin:14px 0 8px' }, 'מה לעשות עם הנמענים האלה'),
+      can('subscribers.edit') ? h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;align-items:center' }, action, l, cs, name, h('button', { class: 'primary', onclick: run }, 'ביצוע')) : h('p', { class: 'muted' }, 'אין לך הרשאה לשנות נמענים.'),
+      can('subscribers.export') ? h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { onclick: exportCsv }, 'ייצוא הנמענים ל-CSV')) : null,
+      h('p', { class: 'muted small-note' }, 'הוספה לרשימה לא יוצרת כפילות. הוספה לתור של גליון שולחת רק לפעילים, ומי שכבר קיבל את הגליון לא יקבל שוב.'));
+  };
+  const savedSel = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'סינון שמור…'), saved.map((f) => h('option', { value: f.id }, f.name)));
+  savedSel.onchange = () => { const f = saved.find((x) => String(x.id) === savedSel.value); if (!f) return; groups = (f.filter.groups || []).length ? f.filter.groups : [[]]; randomBox.value = f.filter.random || ''; draw(); count(); };
+  const saveFilter = safe(async () => {
+    const cur = saved.find((x) => String(x.id) === savedSel.value);
+    const n = window.prompt('שם לסינון (שם קיים יעדכן את הסינון השמור):', cur ? cur.name : ''); if (!n || !n.trim()) return;
+    await api('POST', '/bulk/filters', { name: n.trim(), filter: collect() }); toast('הסינון נשמר'); route();
+  });
+  const delFilter = safe(async () => { const cur = saved.find((x) => String(x.id) === savedSel.value); if (!cur) { toast('קודם בוחרים סינון שמור', true); return; } if (!window.confirm(`למחוק את הסינון השמור "${cur.name}"?`)) return; await api('DELETE', `/bulk/filters/${cur.id}`); route(); });
+  draw();
+  shell([
+    h('div', { class: 'bar' }, h('h1', {}, 'פעולות מרוכזות'), saved.length ? savedSel : null, saved.length && can('subscribers.edit') ? h('button', { onclick: delFilter }, 'מחיקת הסינון השמור') : null,
+      can('subscribers.edit') ? h('button', { onclick: saveFilter }, 'שמירת הסינון') : null),
+    h('p', { class: 'muted' }, `בונים סינון, בודקים כמה נמענים מתאימים, ואז בוחרים פעולה שתחול על כולם. במערכת ${fmt(opt.total)} נמענים. בתוך קבוצה כל התנאים חייבים להתקיים ("וגם"). בין קבוצות מספיק שאחת מתקיימת ("או").`),
+    groupsBox,
+    h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0' },
+      h('button', { onclick: () => { groups = collect().groups; if (!groups.length) groups = [[]]; groups.push([]); draw(); } }, '+ קבוצת "או"'),
+      h('label', { class: 'inline-check', style: 'margin:0' }, 'לבחור באקראי רק', randomBox, 'נמענים מתוך המתאימים (ריק = כולם)'),
+      h('span', { class: 'grow' }), h('button', { class: 'primary', onclick: count }, 'ספירה והצגה')),
+    result,
+  ]);
+}
+
+// ---------- השוואת גליונות ----------
+async function comparePage() {
+  const d = await api('GET', '/stats/overview');
+  let sort = 'started_at'; let dir = -1; const picked = new Set();
+  const pct = (a, b) => (b ? (a / b * 100).toFixed(1) + '%' : '–');
+  const val = (r, k) => (k === 'openRate' ? (r.sent ? r.opened / r.sent : -1) : k === 'clickRate' ? (r.sent ? r.clicked / r.sent : -1) : k === 'bounceRate' ? (r.sent + r.bounced ? r.bounced / (r.sent + r.bounced) : -1) : r[k]);
+  const COLS = [['subject', 'נושא'], ['started_at', 'תאריך'], ['sent', 'נשלחו'], ['opened', 'נפתחו'], ['openRate', '% פתיחה'], ['clicked', 'לחצו'], ['clickRate', '% לחיצה'], ['unsubscribed', 'הסירו'], ['bounced', 'קפצו'], ['bounceRate', '% קפיצה'], ['failed', 'נכשלו'], ['pending', 'ממתינים']];
+  const box = h('div');
+  const draw = () => {
+    const rows = [...d.rows].filter((r) => !onlyPicked.checked || picked.has(r.id)).sort((a, b) => { const x = val(a, sort); const y = val(b, sort); return (x > y ? 1 : x < y ? -1 : 0) * dir; });
+    const sum = (k) => rows.reduce((n, r) => n + r[k], 0);
+    const best = (k) => Math.max(...rows.map((r) => val(r, k)));
+    const bar = (v, max) => h('div', { class: 'cmp-bar' }, h('i', { style: `width:${max > 0 && v > 0 ? Math.max(2, Math.round(v / max * 100)) : 0}%` }));
+    box.replaceChildren(rows.length ? h('div', { class: 'scroll' }, h('table', { class: 'data cmp' },
+      h('tr', {}, h('th', {}, ''), COLS.map(([k, t]) => h('th', { class: 'click', title: 'מיון לפי העמודה', onclick: () => { if (sort === k) dir = -dir; else { sort = k; dir = -1; } draw(); } }, t + (sort === k ? (dir < 0 ? ' ▼' : ' ▲') : '')))),
+      rows.map((r) => h('tr', {},
+        h('td', {}, h('input', { type: 'checkbox', checked: picked.has(r.id), onchange: (e) => { if (e.target.checked) picked.add(r.id); else picked.delete(r.id); if (onlyPicked.checked) draw(); } })),
+        h('td', {}, h('a', { href: `#/stats/${r.id}` }, r.subject || '(ללא נושא)')), h('td', { class: 'num' }, date(r.started_at).split(',')[0]), h('td', { class: 'num' }, fmt(r.sent)),
+        h('td', { class: 'num' }, fmt(r.opened)), h('td', { class: 'num' }, h('b', {}, pct(r.opened, r.sent)), bar(val(r, 'openRate'), best('openRate'))),
+        h('td', { class: 'num' }, fmt(r.clicked)), h('td', { class: 'num' }, h('b', {}, pct(r.clicked, r.sent)), bar(val(r, 'clickRate'), best('clickRate'))),
+        h('td', { class: 'num' }, fmt(r.unsubscribed)), h('td', { class: 'num' }, fmt(r.bounced)), h('td', { class: 'num' }, pct(r.bounced, r.sent + r.bounced)), h('td', { class: 'num' }, fmt(r.failed)), h('td', { class: 'num' }, fmt(r.pending)))),
+      h('tr', { class: 'cmp-total' }, h('td', {}, ''), h('td', {}, `סה"כ ${fmt(rows.length)} גליונות`), h('td', {}, ''), h('td', { class: 'num' }, fmt(sum('sent'))), h('td', { class: 'num' }, fmt(sum('opened'))), h('td', { class: 'num' }, pct(sum('opened'), sum('sent'))),
+        h('td', { class: 'num' }, fmt(sum('clicked'))), h('td', { class: 'num' }, pct(sum('clicked'), sum('sent'))), h('td', { class: 'num' }, fmt(sum('unsubscribed'))), h('td', { class: 'num' }, fmt(sum('bounced'))), h('td', { class: 'num' }, pct(sum('bounced'), sum('sent') + sum('bounced'))), h('td', { class: 'num' }, fmt(sum('failed'))), h('td', { class: 'num' }, fmt(sum('pending')))))) : h('p', { class: 'muted' }, onlyPicked.checked ? 'לא סומנו גליונות להשוואה.' : 'עדיין לא נשלחו גליונות.'));
+  };
+  const onlyPicked = h('input', { type: 'checkbox', onchange: () => draw() });
+  draw();
+  shell([
+    h('div', { class: 'bar' }, h('h1', {}, 'השוואת גליונות'), can('stats.export') ? h('a', { class: 'btn', href: '/api/stats/overview?format=csv' }, 'ייצוא ל-CSV') : null),
+    h('p', { class: 'muted' }, 'כל הגליונות שנשלחו בטבלה אחת. לחיצה על כותרת עמודה ממיינת לפיה. כדי להשוות כמה גליונות זה מול זה, מסמנים אותם ובוחרים "רק המסומנים".'),
+    h('label', { class: 'inline-check', style: 'margin:0 0 10px' }, onlyPicked, 'להציג רק את הגליונות המסומנים'),
+    box,
+  ]);
+}
+
 // ---------- תור שליחה ----------
 async function queuePage() {
   const d = await api('GET', '/queue');
@@ -1414,7 +1577,7 @@ async function route() {
     const hash = location.hash || '#/';
     const m = /^#\/(campaign|stats)\/(\d+)$/.exec(hash);
     if (m) return await (m[1] === 'campaign' ? campaignPage(m[2]) : statsPage(m[2]));
-    const pages = { '#/': dashboardPage, '#/campaigns': campaignsPage, '#/queue': queuePage, '#/automations': automationsPage, '#/subscribers': subscribersPage, '#/lists': listsPage, '#/import': importPage, '#/settings': settingsPage, '#/users': usersPage };
+    const pages = { '#/': dashboardPage, '#/campaigns': campaignsPage, '#/queue': queuePage, '#/automations': automationsPage, '#/subscribers': subscribersPage, '#/bulk': bulkPage, '#/compare': comparePage, '#/lists': listsPage, '#/import': importPage, '#/settings': settingsPage, '#/users': usersPage };
     return await (pages[hash] || dashboardPage)();
   } catch (e) {
     toast(e.message, true);
