@@ -1800,6 +1800,104 @@ try {
   }
   step('פעולה מרוכזת על קבוצת תגובה: כל הפותחים לרשימה חדשה או קיימת, והסרה מרשימה');
 
+  // --- גרסה 0.9.28: פעולות מרוכזות (סינון חופשי של נמענים ופעולה על כולם) והשוואת גליונות ---
+  {
+    const hdr = { Cookie: cookie, 'X-Requested-With': 'nm' };
+    const lA = (await ok('POST', '/api/lists', { name: 'מרוכזות א' })).id; const lB = (await ok('POST', '/api/lists', { name: 'מרוכזות ב' })).id;
+    await ok('POST', '/api/import', { text: 'email,name\nbk1@gmail.com,אבי\nbk2@gmail.com,בני\nbk3@walla.co.il,גדי\nbk4@walla.co.il,דני', listIds: [lA] });
+    await ok('POST', '/api/import', { text: 'bk4@walla.co.il\nbk5@yahoo.com\nbk6@yahoo.com', listIds: [lB] });
+    const mk = async (subject, list) => { const c = await ok('POST', '/api/campaigns', { mode: 'blocks', template: 'blank' }); const d = defaultDesign(); d.blocks.push({ type: 'button', text: 'קישור', href: 'https://example.test/' + c.id });
+      await ok('PUT', `/api/campaigns/${c.id}`, { subject, preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: d, html: '', listIds: [list] }); await ok('POST', `/api/campaigns/${c.id}/send`, {}); return c.id; };
+    const c1 = await mk('מרוכזות 1', lA); for (let i = 0; i < 3; i++) await app.worker.tick();
+    const c2 = await mk('מרוכזות 2', lA); for (let i = 0; i < 3; i++) await app.worker.tick();
+    const sid = (email) => app.db.get('SELECT id FROM subscribers WHERE email=?', email).id;
+    const open = (c, email, click = false) => app.db.run(`UPDATE deliveries SET opened_at=?, opens=1${click ? ', clicked_at=?, clicks=1' : ''} WHERE campaign_id=? AND subscriber_id=?`, ...(click ? [2000, 2001] : [2000]), c, sid(email));
+    open(c1, 'bk1@gmail.com', true); open(c2, 'bk1@gmail.com'); open(c1, 'bk2@gmail.com');
+    const link1 = app.db.get('SELECT id FROM links WHERE campaign_id=? AND url LIKE ?', c1, '%example.test%').id;
+    app.db.run('INSERT OR IGNORE INTO link_clicks(link_id, subscriber_id) VALUES(?,?)', link1, sid('bk1@gmail.com'));
+    app.db.run('UPDATE subscribers SET last_open_at=? WHERE email=?', Math.floor(Date.now() / 1000) - 3600, 'bk1@gmail.com');
+    app.db.run('UPDATE subscribers SET last_open_at=? WHERE email=?', Math.floor(Date.now() / 1000) - 90 * 86400, 'bk2@gmail.com');
+    const emails = async (groups, random = 0) => { const r = await ok('POST', '/api/bulk/count', { filter: { groups, random } }); return { n: r.count, e: r.sample.map((x) => x.email).filter((x) => /^bk\d@/.test(x)).sort() }; };
+    const only = async (groups) => (await emails([[{ t: 'field', field: 'email', op: 'starts', value: 'bk' }, ...groups]])).e.map((x) => x.slice(2, 3)).join('');
+    assert.equal(await only([{ t: 'list', op: 'in', listId: lA }]), '1234');
+    assert.equal(await only([{ t: 'list', op: 'notin', listId: lA }]), '56');
+    assert.equal(await only([{ t: 'list', op: 'in', listId: lA }, { t: 'list', op: 'in', listId: lB }]), '4', 'וגם: בשתי הרשימות');
+    assert.equal(await only([{ t: 'campaign', op: 'opened', campaignId: c1 }]), '12');
+    assert.equal(await only([{ t: 'campaign', op: 'nopened', campaignId: c1 }]), '34');
+    assert.equal(await only([{ t: 'campaign', op: 'clicked', campaignId: c1 }]), '1');
+    assert.equal(await only([{ t: 'campaign', op: 'openednoclick', campaignId: c1 }]), '2');
+    assert.equal(await only([{ t: 'campaign', op: 'nreceived', campaignId: c1 }]), '56');
+    assert.equal(await only([{ t: 'link', op: 'clicked', linkId: link1 }]), '1');
+    assert.equal(await only([{ t: 'link', op: 'nclicked', linkId: link1 }]), '234');
+    assert.equal(await only([{ t: 'activity', op: 'openedatleast', n: 2, last: 2 }]), '1', 'פתח את שני הגליונות האחרונים');
+    assert.equal(await only([{ t: 'activity', op: 'openedatleast', n: 1, last: 2 }]), '12');
+    assert.equal(await only([{ t: 'activity', op: 'openednone', last: 2 }]), '34', 'קיבל ולא פתח אף אחד');
+    assert.equal(await only([{ t: 'activity', op: 'receivednone', last: 2 }]), '56');
+    assert.equal(await only([{ t: 'field', field: 'email', op: 'ends', value: '@gmail.com' }]), '12');
+    assert.equal(await only([{ t: 'field', field: 'email', op: 'ncontains', value: 'walla' }]), '1256');
+    assert.equal(await only([{ t: 'field', field: 'name', op: 'eq', value: 'גדי' }]), '3');
+    assert.equal(await only([{ t: 'field', field: 'name', op: 'empty' }]), '56');
+    assert.equal(await only([{ t: 'date', field: 'last_open_at', op: 'lastdays', value: 7 }]), '1');
+    assert.equal(await only([{ t: 'date', field: 'last_open_at', op: 'olderdays', value: 30 }]), '23456', 'כולל מי שלא פתח אף פעם');
+    assert.equal(await only([{ t: 'date', field: 'last_open_at', op: 'never' }]), '3456');
+    assert.equal(await only([{ t: 'status', op: 'is', value: 'active' }]), '123456');
+    // או: בין קבוצות
+    assert.deepEqual((await emails([[{ t: 'campaign', op: 'clicked', campaignId: c1 }], [{ t: 'list', op: 'in', listId: lB }, { t: 'field', field: 'email', op: 'contains', value: 'yahoo' }]])).e, ['bk1@gmail.com', 'bk5@yahoo.com', 'bk6@yahoo.com']);
+    // בחירה אקראית, וקלט לא תקין
+    assert.equal((await emails([[{ t: 'list', op: 'in', listId: lA }]], 2)).n, 2);
+    for (const bad of [[{ t: 'nope' }], [{ t: 'field', field: 'password', op: 'eq', value: 'x' }], [{ t: 'list', op: 'in' }], [{ t: 'date', field: 'created_at', op: 'before', value: 'x' }], [{ t: 'field', field: 'email', op: "eq' OR 1=1 --", value: 'x' }]]) {
+      assert.equal((await call('POST', '/api/bulk/count', { filter: { groups: [bad] } })).status, 400);
+    }
+    assert.equal((await emails([[{ t: 'field', field: 'email', op: 'contains', value: "bk1' OR '1'='1" }]])).n, 0, 'ערך עם גרש הוא טקסט ולא קוד');
+    // פעולות
+    const run = (groups, body) => call('POST', '/api/bulk/run', { filter: { groups }, ...body });
+    assert.equal((await run([], { action: 'unsubscribe' })).status, 400, 'בלי תנאים ובלי אישור מפורש לא פועלים על כולם');
+    let r = (await run([[{ t: 'campaign', op: 'opened', campaignId: c1 }]], { action: 'newList', name: 'פותחי מרוכזות' })).data;
+    assert.deepEqual([r.count, r.changed, r.name], [2, 2, 'פותחי מרוכזות']);
+    r = (await run([[{ t: 'list', op: 'in', listId: lA }]], { action: 'addToList', listId: r.listId })).data;
+    assert.deepEqual([r.count, r.changed], [4, 2], 'הוספה בלי כפילות');
+    r = (await run([[{ t: 'activity', op: 'openednone', last: 2 }]], { action: 'unsubscribe' })).data;
+    assert.equal(r.changed, 2);
+    assert.equal(await only([{ t: 'status', op: 'is', value: 'unsubscribed' }]), '34');
+    r = (await run([[{ t: 'status', op: 'is', value: 'unsubscribed' }, { t: 'field', field: 'email', op: 'starts', value: 'bk3' }]], { action: 'activate' })).data;
+    assert.equal(r.changed, 1);
+    r = (await run([[{ t: 'field', field: 'email', op: 'starts', value: 'bk' }, { t: 'list', op: 'in', listId: lB }]], { action: 'removeFromList', listId: lB })).data;
+    assert.equal(r.changed, 3); assert.equal(await only([{ t: 'nolist' }]), '56');
+    // הוספה לתור של גליון שנשלח: רק פעילים, ורק מי שלא קיבל
+    r = (await run([[{ t: 'field', field: 'email', op: 'starts', value: 'bk' }]], { action: 'queueAdd', campaignId: c1 })).data;
+    assert.deepEqual([r.count, r.changed], [6, 2], 'נכנסו רק bk5 ו-bk6: השאר כבר קיבלו או הוסרו');
+    assert.equal((await ok('GET', `/api/campaigns/${c1}`)).status, 'sending');
+    r = (await run([[{ t: 'field', field: 'email', op: 'eq', value: 'bk6@yahoo.com' }]], { action: 'queueRemove', campaignId: c1 })).data;
+    assert.equal(r.changed, 1);
+    const before = received.length; for (let i = 0; i < 3; i++) await app.worker.tick();
+    assert.deepEqual(received.slice(before).map((m) => (m.data.match(/bk\d@[a-z.]+/) || [''])[0]).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i), ['bk5@yahoo.com']);
+    assert.equal((await ok('GET', `/api/campaigns/${c1}`)).status, 'sent');
+    // מחיקה: רק מנהל ועם אישור מוקלד
+    assert.equal((await run([[{ t: 'field', field: 'email', op: 'eq', value: 'bk6@yahoo.com' }]], { action: 'delete' })).status, 400);
+    assert.equal((await ok('POST', '/api/bulk/run', { filter: { groups: [[{ t: 'field', field: 'email', op: 'eq', value: 'bk6@yahoo.com' }]] }, action: 'delete' }, { headers: { 'X-Confirm-Delete': encodeURIComponent('מאושר למחיקה') } })).changed, 1);
+    assert.equal(app.db.get("SELECT COUNT(*) n FROM subscribers WHERE email='bk6@yahoo.com'").n, 0);
+    // ייצוא, סינונים שמורים, נתוני בחירה
+    const csv = await (await fetch(`${base}/api/bulk/export`, { method: 'POST', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({ filter: { groups: [[{ t: 'campaign', op: 'opened', campaignId: c1 }]] } }) })).text();
+    assert.ok(csv.includes('"bk1@gmail.com","אבי","active"') && csv.includes('פותחי מרוכזות') && csv.split('\r\n').length === 4);
+    await ok('POST', '/api/bulk/filters', { name: 'פותחים נאמנים', filter: { groups: [[{ t: 'activity', op: 'openedatleast', n: 2, last: 2 }]] } });
+    assert.equal((await ok('POST', '/api/bulk/filters', { name: 'פותחים נאמנים', filter: { groups: [[{ t: 'nolist' }]] } })).replaced, true);
+    const fl = await ok('GET', '/api/bulk/filters');
+    assert.deepEqual(fl.map((f) => [f.name, f.filter.groups[0][0].t]), [['פותחים נאמנים', 'nolist']]);
+    await ok('DELETE', `/api/bulk/filters/${fl[0].id}`);
+    const opt = await ok('GET', '/api/bulk/options');
+    assert.ok(opt.lists.some((x) => x.name === 'מרוכזות א' && x.n === 4) && opt.campaigns.some((x) => x.id === c1) && opt.total > 5);
+    assert.ok((await ok('GET', `/api/bulk/options?links=${c1}`)).links.some((x) => x.id === link1));
+    // השוואת גליונות
+    const ov = await ok('GET', '/api/stats/overview');
+    const row = ov.rows.find((x) => x.id === c1);
+    assert.deepEqual([row.sent, row.opened, row.clicked], [5, 2, 1]);
+    const ocsv = await (await fetch(`${base}/api/stats/overview?format=csv`, { headers: hdr })).text();
+    assert.ok(ocsv.includes('"מרוכזות 1"') && ocsv.includes('"40.0%"'));
+    const js = await (await fetch(`${base}/app.js`)).text();
+    assert.ok(js.includes('bulkPage') && js.includes('comparePage') && js.includes('פעולות מרוכזות'));
+  }
+  step('פעולות מרוכזות: סינון וגם/או לפי רשימה, תגובה, קישור, פעילות, תאריך ושדה; פעולות, ייצוא וסינון שמור; השוואת גליונות');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
