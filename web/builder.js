@@ -476,6 +476,7 @@ export async function mountBuilder(container, design, opts) {
     if (el && scroll) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1200); }
   }
   function drawBlocks() {
+    const pageEl = document.scrollingElement; const pageY = pageEl ? pageEl.scrollTop : 0;
     list.replaceChildren(...design.blocks.map((b, i) => {
       const move = (d) => { const j = i + d; if (j < 0 || j >= design.blocks.length) return; [design.blocks[i], design.blocks[j]] = [design.blocks[j], design.blocks[i]]; drawBlocks(); changed(); };
       const tool = (text, title, fn, cls = 'small') => h('button', { type: 'button', class: cls, title, onclick: fn }, text);
@@ -527,6 +528,7 @@ export async function mountBuilder(container, design, opts) {
     list.prepend(h('div', { class: 'row' }, h('span', { class: 'muted grow small-note' }, 'לחיצה על בלוק בתצוגה המקדימה, או על שמו כאן, פותחת אותו לעריכה וסוגרת את הקודם.'),
       h('button', { type: 'button', class: 'small', onclick: () => { openOne = null; drawBlocks(); } }, 'סגירת הבלוק הפתוח')));
     if (!design.blocks.length) list.append(h('p', { class: 'muted' }, 'אין בלוקים. הוסף בלוק מהכפתורים למעלה.'));
+    if (pageEl && pageEl.scrollTop !== pageY) pageEl.scrollTop = pageY;
   }
   const insertAt = () => { const f = design.blocks.findIndex((b) => b.type === 'footer'); return f >= 0 ? f : design.blocks.length; };
 
@@ -568,9 +570,13 @@ export async function mountBuilder(container, design, opts) {
       } }, '✕'))))) : null].filter(Boolean));
   }
 
+  // מיקום הגלילה של התצוגה המקדימה. כל שינוי טוען את התצוגה מחדש, ובלי זה היא קופצת לראש הגליון
+  let keepScroll = { x: 0, y: 0 }; let frameReady = false;
   const frame = h('iframe', { title: 'תצוגה מקדימה', sandbox: 'allow-same-origin', onload: () => {
     const doc = frame.contentDocument;
     if (!doc) return;
+    try { frame.contentWindow.scrollTo(keepScroll.x, keepScroll.y); } catch { /* התצוגה עוד לא מוכנה */ }
+    frameReady = true;
     doc.head.append(Object.assign(doc.createElement('style'), { textContent: 'tr[data-b]{cursor:pointer}tr[data-b]:hover>td{outline:2px solid #1b4fd8;outline-offset:-2px}' }));
     doc.addEventListener('click', (e) => { e.preventDefault(); const row = e.target.closest('tr[data-b]'); if (row) openBlock(Number(row.dataset.b)); });
   } });
@@ -582,6 +588,9 @@ export async function mountBuilder(container, design, opts) {
   h('p', { class: 'muted small-note' }, 'מצב כהה הוא הדמיה בלבד. כל תוכנת דואר הופכת צבעים בדרך משלה.'));
 
   function refresh() {
+    // זוכרים איפה המשתמש עומד רק מתצוגה שנטענה עד הסוף. בזמן טעינה המיקום הוא 0 ולא משקף כלום
+    try { if (frameReady && frame.contentWindow) keepScroll = { x: frame.contentWindow.scrollX, y: frame.contentWindow.scrollY }; } catch { /* אין גישה */ }
+    frameReady = false;
     frame.srcdoc = renderDesign(design, { ...meta(), synced: syncedMap(), editor: true, langs: { yi: '#', en: '#' } })
       .replace(/\{\{(name)\}\}/g, 'ישראל ישראלי').replace(/\{\{first_name\}\}/g, 'ישראל').replace(/\{\{email\}\}/g, 'name@example.com').replace(/\{\{\w+\}\}/g, '#');
   }

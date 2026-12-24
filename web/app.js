@@ -713,7 +713,7 @@ function timelineCard(t) {
 }
 
 function peopleCard(id) {
-  const KINDS = [['opened', 'פתחו'], ['clicked', 'לחצו'], ['not_opened', 'לא פתחו'], ['unsubscribed', 'הסירו את עצמם'], ['bounced', 'קפיצות'], ['failed', 'נכשלו'], ['pending', 'ממתינים'], ['sent', 'כל מי שקיבל']];
+  const KINDS = [['opened', 'פתחו'], ['clicked', 'לחצו'], ['opened_not_clicked', 'פתחו ולא לחצו'], ['opened_many', 'פתחו כמה פעמים'], ['not_opened', 'לא פתחו'], ['unsubscribed', 'הסירו את עצמם'], ['bounced', 'קפיצות'], ['failed', 'נכשלו'], ['pending', 'ממתינים'], ['sent', 'כל מי שקיבל']];
   let kind = 'opened';
   let page = 1;
   const tabs = h('div', { class: 'tabs' });
@@ -724,6 +724,7 @@ function peopleCard(id) {
     const pages = Math.max(1, Math.ceil(d.total / d.size));
     out.replaceChildren(
       h('div', { class: 'row', style: 'margin-bottom:8px' }, h('span', { class: 'muted grow' }, `${fmt(d.total)} נמענים`),
+        d.total && can('subscribers.edit') ? h('button', { class: 'small primary', onclick: () => groupAction(d.total) }, `פעולה על כל ה-${fmt(d.total)}…`) : null,
         d.total && can('stats.export') ? h('a', { class: 'btn small', href: `/api/campaigns/${id}/people.csv?kind=${kind}` }, 'ייצוא הרשימה ל-CSV') : null),
       d.rows.length ? h('div', { class: 'scroll' }, h('table', { class: 'data' },
         h('tr', {}, ['כתובת מייל', 'שם', 'נשלח', 'נפתח', 'פתיחות', 'לחיצות', 'שגיאה'].map((t) => h('th', {}, t))),
@@ -731,6 +732,28 @@ function peopleCard(id) {
           h('td', { class: 'num' }, fmt(r.opens)), h('td', { class: 'num' }, fmt(r.clicks)), h('td', { class: 'ltr muted' }, r.error || ''))))) : h('p', { class: 'muted' }, 'אין נמענים בקבוצה הזו.'),
       pages > 1 ? h('div', { class: 'pager' }, h('button', { disabled: page <= 1, onclick: () => { page--; load(); } }, 'הקודם'), `עמוד ${page} מתוך ${fmt(pages)}`,
         h('button', { disabled: page >= pages, onclick: () => { page++; load(); } }, 'הבא')) : null);
+  });
+  // פעולה מרוכזת על כל הקבוצה שמוצגת (לא רק על העמוד): הוספה לרשימה קיימת או חדשה, או הסרה מרשימה
+  const groupAction = safe(async (total) => {
+    await loadLists();
+    const label = KINDS.find(([k]) => k === kind)[1];
+    const action = h('select', {}, h('option', { value: 'add' }, 'הוספה לרשימת תפוצה קיימת'), h('option', { value: 'new' }, 'יצירת רשימה חדשה מהקבוצה'), h('option', { value: 'remove' }, 'הסרה מרשימת תפוצה'));
+    const target = h('select', {}, state.lists.map((l) => h('option', { value: l.id }, `${l.name} (${fmt(l.total || 0)})`)));
+    const name = h('input', { type: 'text', placeholder: `למשל: ${label} - גליון ${id}` });
+    const fTarget = field('רשימה', target); const fName = field('שם הרשימה החדשה', name);
+    const sync = () => { fTarget.style.display = action.value === 'new' ? 'none' : ''; fName.style.display = action.value === 'new' ? '' : 'none'; };
+    action.onchange = sync; sync();
+    if (!state.lists.length) { action.value = 'new'; sync(); }
+    dialog(`פעולה על הקבוצה "${label}"`, h('div', { style: 'min-width:min(460px,86vw)' },
+      h('p', {}, `הפעולה תחול על כל ${fmt(total)} הנמענים בקבוצה, לא רק על מי שמוצג בעמוד.`),
+      field('מה לעשות', action), fTarget, fName,
+      h('p', { class: 'muted small-note' }, 'הוספה לרשימה לא יוצרת כפילות: מי שכבר ברשימה נשאר בה פעם אחת. המצב של הנמענים (פעיל, הוסר, קפץ) לא משתנה.')), (close) => [
+      h('button', { onclick: close }, 'ביטול'),
+      h('button', { class: 'primary', onclick: safe(async () => {
+        const r = await api('POST', `/campaigns/${id}/people/list`, { kind, action: action.value, listId: Number(target.value), name: name.value });
+        close(); await loadLists();
+        toast(action.value === 'remove' ? `${fmt(r.changed)} נמענים הוסרו מהרשימה "${r.name}"` : `${fmt(r.changed)} נמענים נוספו לרשימה "${r.name}"${r.changed < r.count ? ` (${fmt(r.count - r.changed)} כבר היו בה)` : ''}. ברשימה עכשיו ${fmt(r.inList)}`);
+      }) }, 'ביצוע')]);
   });
   load();
   return h('div', { class: 'card' }, h('h2', {}, 'נמענים לפי תגובה'), tabs, out);
