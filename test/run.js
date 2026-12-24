@@ -1912,6 +1912,58 @@ try {
   }
   step('תמונה בתוך טקסט מוגבלת לרוחב הגליון');
 
+  // --- גרסה 0.9.30: תרגום מהיר (במקביל ובלי שלב החשיבה), ורקע לכל סוגי הבלוקים ---
+  {
+    const httpF = await import('node:http');
+    let inflight = 0; let maxInflight = 0; const seen = []; let rejectThinking = false;
+    const fakeF = httpF.createServer((req, res) => { let raw = ''; req.on('data', (ch) => { raw += ch; }); req.on('end', () => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.method === 'GET') return res.end(JSON.stringify({ models: [{ name: 'models/gemini-3.8-pro', displayName: 'Pro', supportedGenerationMethods: ['generateContent'] }, { name: 'models/gemini-3.8-flash-lite', displayName: 'Lite', supportedGenerationMethods: ['generateContent'] }, { name: 'models/gemini-3.8-flash', displayName: 'Flash', supportedGenerationMethods: ['generateContent'] }] }));
+      const body = JSON.parse(raw); const model = (req.url.match(/models\/([^:]+):/) || [])[1];
+      const thinking = body.generationConfig && body.generationConfig.thinkingConfig;
+      seen.push({ model, thinking: thinking ? thinking.thinkingBudget : null });
+      if (thinking && rejectThinking) { res.statusCode = 400; return res.end(JSON.stringify({ error: { code: 400, message: 'Unknown name "thinkingConfig"', status: 'INVALID_ARGUMENT' } })); }
+      inflight++; maxInflight = Math.max(maxInflight, inflight);
+      setTimeout(() => { inflight--; let text = 'בסדר'; try { text = JSON.stringify(JSON.parse(body.contents[0].parts[0].text).map((x) => x.replace(/[\u05d0-\u05ea][\u05d0-\u05ea"']*/g, 'EN'))); } catch { /* בקשה שאינה תרגום */ }
+        res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text }] }, finishReason: 'STOP' }] })); }, 80);
+    }); });
+    process.env.GEMINI_BASE = `http://127.0.0.1:${await listen(fakeF)}`;
+    try {
+      await ok('PUT', '/api/settings', { aiKey: 'fast-key', aiModel: 'gemini-3.8-pro' });
+      const c = await ok('POST', '/api/campaigns', { mode: 'blocks', template: 'blank' });
+      const d = defaultDesign(); d.blocks = Array.from({ length: 45 }, (x, i) => ({ type: 'text', html: `<p>פסקה מספר ${i} עם טקסט באורך סביר כדי שהקבוצות יתחלקו לכמה בקשות נפרדות אל המנוע</p>` }));
+      await ok('PUT', `/api/campaigns/${c.id}`, { subject: 'מהיר', preheader: '', fromName: 'נקודה', fromEmail: 'office@nekuda.test', replyTo: '', mode: 'blocks', design: d, html: '', listIds: [] });
+      const t0 = Date.now();
+      const r = await ok('POST', `/api/campaigns/${c.id}/translations/en/auto`, { all: true });
+      assert.deepEqual([r.done, r.missing], [45, 0]);
+      assert.ok(maxInflight >= 3, `קבוצות הקטעים נשלחות במקביל (נמדד ${maxInflight})`);
+      assert.ok(seen.length >= 5 && Date.now() - t0 < seen.length * 80, 'במקביל מהיר יותר מאחת אחרי השנייה');
+      assert.ok(seen.every((x) => x.model === 'gemini-3.8-flash'), 'לתרגום נבחר מנוע מהיר, גם כשבהגדרות נבחר מנוע כבד');
+      assert.ok(seen.every((x) => x.thinking === 0), 'התרגום מבקש תשובה מיידית, בלי שלב החשיבה');
+      // מנוע שלא מכיר את ההגדרה: שולחים שוב בלעדיה, ולא מנסים אותה שוב
+      rejectThinking = true; seen.length = 0;
+      await ok('PUT', '/api/settings', { aiModel: 'gemini-3.8-flash-lite' });
+      const r2 = await ok('POST', `/api/campaigns/${c.id}/translations/yi/auto`, { all: true });
+      assert.equal(r2.missing, 0);
+      assert.equal(seen.filter((x) => x.thinking !== null).length <= 5, true, 'אחרי סירוב אחד לא מנסים שוב את ההגדרה');
+      assert.ok(seen.filter((x) => x.thinking === null).length >= 5 && seen.every((x) => x.model === 'gemini-3.8-flash-lite'), 'מנוע flash שנבחר בהגדרות נשאר');
+      // עוזר רגיל (לא תרגום) לא משנה את התנהגות המנוע
+      rejectThinking = false; seen.length = 0;
+      await call('POST', '/api/ai', { action: 'chat', prompt: 'שלום', context: {} });
+      assert.ok(seen.length >= 1 && seen.every((x) => x.thinking === null));
+    } finally { delete process.env.GEMINI_BASE; fakeF.close(); await ok('PUT', '/api/settings', { clearAiKey: true, aiKey: '', aiModel: '' }); }
+    // רקע בלוק לכל הסוגים
+    const dd = defaultDesign();
+    dd.blocks = [{ type: 'button', text: 'כפתור', href: 'https://x.test', blockBg: '#ffeecc', spaceTop: 8 }, { type: 'divider', blockBg: '#ddeeff' }, { type: 'spacer', height: 20, blockBg: '#eeddff' }, { type: 'langs', yi: 'א', en: 'E', blockBg: '#ccffee' }, { type: 'html', html: '<p>קוד</p>', blockBg: '#123456' }];
+    const outBg = renderDesign(dd, { langs: { yi: '#', en: '#' } });
+    for (const col of ['#ffeecc', '#ddeeff', '#eeddff', '#ccffee']) assert.ok(outBg.includes(`bgcolor="${col}" style="background:${col};`), `רקע בלוק ${col}`);
+    assert.ok(outBg.includes('<tr><td bgcolor="#ffeecc" style="height:8px;'), 'גם המרווח מעל הבלוק מקבל את הרקע');
+    assert.ok(!outBg.includes('#123456'), 'קוד HTML חופשי לא מקבל רקע');
+    const bj = await (await fetch(`${base}/builder.js`)).text(); const js = await (await fetch(`${base}/app.js`)).text(); const css = await (await fetch(`${base}/style.css`)).text();
+    assert.ok(bj.includes("class: 'fields bgrow'") && js.includes('תרגום אוטומטי לשתי השפות') && css.includes('.fields{display:flex'));
+  }
+  step('תרגום מהיר: במקביל, מנוע מהיר ובלי שלב החשיבה; רקע בלוק לכל הסוגים');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
