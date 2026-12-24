@@ -589,5 +589,5 @@ export async function mountBuilder(container, design, opts) {
 
   container.replaceChildren(h('div', { class: 'builder' }, h('div', { class: 'b-side' }, settingsBox, palette, list), preview));
   drawAll();
-  return { getDesign: () => design, refresh, syncedMap, reload: () => { drawBlocks(); changed(); }, text: () => design.blocks.map((b) => plain(b.text || b.html || (b.cols || []).map((c) => c.html).join(' ') || b.question || '')).filter(Boolean).join('\n') };
+  return { getDesign: () => design, refresh, syncedMap, reload: () => { drawSettings(); drawBlocks(); changed(); }, text: () => design.blocks.map((b) => plain(b.text || b.html || (b.cols || []).map((c) => c.html).join(' ') || b.question || '')).filter(Boolean).join('\n') };
 }

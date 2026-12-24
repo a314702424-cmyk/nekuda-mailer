@@ -203,3 +203,7 @@ dialog.wide{max-width:min(1100px,96vw);width:min(1100px,96vw)}
 .tr-edit:focus{outline:2px solid #93b4f5;border-color:#5b8def}
 .tag.ok{background:#dcfce7;color:#166534}
 @media(max-width:700px){.tr-row{grid-template-columns:1fr}}
+.ai-issue{padding:9px 0;border-bottom:1px solid var(--line);font-size:14px}
+.ai-issue:last-child{border-bottom:0}
+.ai-explain{margin:6px 0;padding-inline-start:20px;font-size:14px;line-height:1.6}
+.block.flash{outline:3px solid #f59e0b;outline-offset:2px}

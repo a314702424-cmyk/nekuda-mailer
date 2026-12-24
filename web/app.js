@@ -470,7 +470,7 @@ async function campaignPage(id) {
     const busy = async (btn, fn) => { const old = btn.textContent; btn.disabled = true; btn.textContent = 'חושב…'; try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = old; } };
     const used = (r) => h('p', { class: 'muted small-note' }, 'המנוע: ' + r.model);
     dialog('✨ עוזר AI', h('div', {},
-      field('הנחיה או שאלה (לא חובה להצעות נושא)', prompt),
+      field('הנחיה או שאלה (לא חובה להצעות נושא, לביקורת עיצוב ולעיצוב הגליון)', prompt),
       h('div', { class: 'row', style: 'margin-top:10px' },
         h('button', { onclick: (e) => busy(e.target, async () => {
           const r = await api('POST', '/ai', { action: 'subjects', context: ctx(), prompt: prompt.value });
@@ -491,6 +491,34 @@ async function campaignPage(id) {
             h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'primary', onclick: () => add(false) }, 'הוספה לסוף הגליון'),
               h('button', { onclick: () => { if (window.confirm('להחליף את כל תוכן הגליון בטיוטה? התחתית תישאר.')) add(true); } }, 'החלפת התוכן הקיים')), used(r));
         }) }, 'טיוטת גליון מההנחיה') : null,
+        mode === 'blocks' ? h('button', { title: 'ביקורת על העיצוב: היררכיה, יישור, ריווח, צבעים וקריאות', onclick: (e) => busy(e.target, async () => {
+          const r = await api('POST', '/ai/design', { mode: 'review', prompt: prompt.value, design });
+          const v = r.review; const SEV = { high: ['חשוב', 'bad'], medium: ['כדאי', ''], low: ['קל', ''] };
+          const goto = (i) => { document.querySelector('dialog')?.close(); const el = document.querySelectorAll('section.block')[i]; if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1800); } };
+          out.replaceChildren(h('h3', { style: 'margin:14px 0 6px' }, 'ביקורת עיצוב', v.score ? ` · ציון ${v.score} מתוך 10` : ''), v.summary ? h('p', {}, v.summary) : null,
+            v.issues.length ? h('div', {}, v.issues.map((x) => h('div', { class: 'ai-issue' },
+              h('div', {}, h('span', { class: 'tag ' + SEV[x.severity][1] }, SEV[x.severity][0]), ' ', h('b', {}, x.problem),
+                x.block !== null ? h('button', { class: 'small', style: 'margin-inline-start:8px', onclick: () => goto(x.block) }, `לבלוק ${x.block + 1}`) : null),
+              x.fix ? h('div', { class: 'muted' }, 'מה לעשות: ' + x.fix) : null))) : h('p', { class: 'notice' }, 'העוזר לא מצא בעיות עיצוב.'),
+            h('p', { class: 'muted small-note' }, 'כדי שהעוזר יתקן בעצמו, לוחצים "עיצוב הגליון". אפשר לכתוב בתיבת ההנחיה מה בדיוק לתקן.'), used(r));
+        }) }, 'ביקורת עיצוב') : null,
+        mode === 'blocks' ? h('button', { title: 'העוזר מציע שינויי עיצוב לכל הגליון: צבעים, גדלים, יישור, הזחות וריווח. התוכן לא משתנה', onclick: (e) => busy(e.target, async () => {
+          const r = await api('POST', '/ai/design', { mode: 'style', prompt: prompt.value, design });
+          const ch = r.changes; const nSet = Object.keys(ch.settings).length; const nBlocks = ch.blocks.length;
+          if (!nSet && !nBlocks) { out.replaceChildren(h('p', { class: 'notice' }, 'העוזר לא הציע שינויים. אפשר לכתוב בתיבת ההנחיה מה לשנות, למשל: "הזח את הציטוטים ומרכז את כותרות המדורים".'), used(r)); return; }
+          const apply = () => {
+            Object.assign(design.settings, ch.settings);
+            for (const c of ch.blocks) { const b = design.blocks[c.i]; if (!b || b.type !== c.type) continue; for (const [k, val] of Object.entries(c.set)) { if (val === '') delete b[k]; else b[k] = val; } if (c.html) b.html = c.html; }
+            builder.reload(); touch(); document.querySelector('dialog')?.close();
+            toast('העיצוב עודכן. אם לא מתאים, לוחצים "↶ בטל" בעיצוב הכללי');
+          };
+          out.replaceChildren(h('h3', { style: 'margin:14px 0 6px' }, 'הצעת עיצוב'),
+            h('p', {}, [nSet ? `${nSet} שינויים בעיצוב הכללי` : '', nBlocks ? `שינויים ב-${nBlocks} בלוקים` : '', ch.blocks.some((c) => c.html) ? 'כולל יישור והזחות בתוך הטקסט' : ''].filter(Boolean).join(' · ') + '. התוכן עצמו לא משתנה.'),
+            ch.explain.length ? h('ul', { class: 'ai-explain' }, ch.explain.map((x) => h('li', {}, x))) : null,
+            ch.rejected ? h('p', { class: 'muted small-note' }, `${ch.rejected} הצעות של העוזר נדחו אוטומטית, כי הן נגעו בתוכן או חרגו ממה שמותר לשנות.`) : null,
+            h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'primary', onclick: apply }, 'החלת העיצוב על הגליון')),
+            h('p', { class: 'muted small-note' }, 'השינוי נכנס לעורך ולא נשמר עד שלוחצים "שמירה". אפשר לבטל אותו בכפתור "↶ בטל".'), used(r));
+        }) }, 'עיצוב הגליון') : null,
         h('button', { onclick: (e) => busy(e.target, async () => {
           const r = await api('POST', '/ai', { action: 'chat', prompt: prompt.value, context: ctx() });
           out.replaceChildren(h('div', { class: 'ai-answer' }, r.answer), used(r));
@@ -926,6 +954,7 @@ async function subscribersPage() {
       }) }, 'הצגת היסטוריה'));
     }
     dialog(row ? 'עריכת נמען' : 'נמען חדש', h('div', {}, field('כתובת מייל', email), field('שם', name), field('מצב', st), custom.map((f) => field(f.label, f.el)), h('label', {}, 'רשימות'), lists, hist), (close) => [
+      row ? quickStatus(row, close) : null,
       row && isAdmin() ? h('button', { class: 'danger', onclick: safe(async () => { const headers = await confirmDelete(`למחוק את הנמען ${row.email}?`); if (!headers) return; await api('DELETE', `/subscribers/${row.id}`, undefined, { headers }); close(); load(); }) }, 'מחיקה') : null,
       h('button', { onclick: close }, 'ביטול'),
       h('button', { class: 'primary', onclick: safe(async () => {
@@ -934,6 +963,16 @@ async function subscribersPage() {
       }) }, 'שמירה')]);
   };
 
+  // הסרה בלחיצה אחת, בלי לפתוח את כרטיס הנמען. מי שהוסר לא מקבל יותר, גם לא גליון שכבר בתור
+  const setStatus = (r, to, after) => safe(async () => {
+    await api('POST', `/subscribers/${r.id}/status`, { status: to });
+    toast(to === 'unsubscribed' ? `${r.email} הוסר ולא יקבל יותר גליונות` : `${r.email} חזר להיות פעיל`);
+    if (after) after(); load();
+  });
+  const quickStatus = (r, after) => (!can('subscribers.edit') ? null
+    : r.status === 'unsubscribed' ? h('button', { class: 'small', title: 'החזרה לרשימת התפוצה', onclick: setStatus(r, 'active', after) }, 'החזרה לפעיל')
+      : h('button', { class: 'small danger', title: 'הנמען יסומן "הוסר" ולא יקבל יותר גליונות', onclick: setStatus(r, 'unsubscribed', after) }, 'הסרה'));
+
   const load = safe(async () => {
     const p = new URLSearchParams({ q: q.value, status: status.value, list: list.value, page });
     const d = await api('GET', '/subscribers?' + p);
@@ -941,9 +980,10 @@ async function subscribersPage() {
     table.replaceChildren(
       h('p', { class: 'muted' }, `${fmt(d.total)} נמענים`),
       h('div', { class: 'scroll' }, h('table', { class: 'data' },
-        h('tr', {}, ['כתובת מייל', 'שם', 'מצב', 'רשימות', 'נוסף'].map((t) => h('th', {}, t))),
+        h('tr', {}, ['כתובת מייל', 'שם', 'מצב', 'רשימות', 'נוסף', ''].map((t) => h('th', {}, t))),
         d.rows.map((r) => h('tr', { class: 'click', onclick: () => edit(r) },
-          h('td', { class: 'ltr' }, r.email), h('td', {}, r.name), h('td', {}, tag(SUB_STATUS, r.status)), h('td', {}, names(r.lists)), h('td', { class: 'num' }, date(r.created_at)))))),
+          h('td', { class: 'ltr' }, r.email), h('td', {}, r.name), h('td', {}, tag(SUB_STATUS, r.status)), h('td', {}, names(r.lists)), h('td', { class: 'num' }, date(r.created_at)),
+          h('td', { onclick: (e) => e.stopPropagation() }, quickStatus(r)))))),
       h('div', { class: 'pager' },
         h('button', { disabled: page <= 1, onclick: () => { page--; load(); } }, 'הקודם'), `עמוד ${page} מתוך ${fmt(pages)}`,
         h('button', { disabled: page >= pages, onclick: () => { page++; load(); } }, 'הבא')));
