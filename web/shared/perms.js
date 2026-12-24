@@ -29,6 +29,7 @@ const RULES = [
   [/^\/subscribers/, { GET: 'subscribers.view', _: 'subscribers.edit' }],
   [/^\/(brand|blocks|templates)/, { GET: 'campaigns.view', _: 'campaigns.edit' }],
   [/^\/campaigns\/:id\/(send|pause|resume|unschedule|requeue-blocked|add-lists)$/, 'campaigns.send'],
+  [/^\/campaigns\/:id\/people\/list$/, 'subscribers.edit'],
   [/^\/campaigns\/:id\/(people\.csv|report\.xlsx)$/, 'stats.export'],
   [/^\/campaigns\/:id\/(stats|people|polls\.xlsx)$/, 'stats.view'],
   [/^\/campaigns\/:id\/check$/, 'campaigns.view'],
