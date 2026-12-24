@@ -265,7 +265,7 @@ function renderOne(b, s, synced, depth = 0, mark = '') {
   let row = renderBlock(b, s);
   if (!row) return '';
   const blockBg = color(b.blockBg, '');
-  if (blockBg && ['heading', 'text', 'image', 'button', 'columns', 'menu', 'social', 'video', 'footer'].includes(b.type)) {
+  if (blockBg && b.type !== 'html') {
     row = row.replace(/^<tr><td([^>]*?)style="/, `<tr><td$1bgcolor="${blockBg}" style="background:${blockBg};`);
   }
   // מרווח מעל ומתחת לבלוק: שורת טבלה ריקה בגובה קבוע, שמוצגת באותה צורה בכל תוכנות הדואר
