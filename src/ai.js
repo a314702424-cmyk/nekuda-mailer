@@ -89,13 +89,26 @@ export function rankModels(models) {
 }
 
 /** שיחה אחת. messages: [{role:'user'|'model', text}]. מחזיר טקסט. */
-export async function generate(key, model, { system = '', messages, maxTokens = 4096, temperature = 0.7 }, vertex = false) {
+// מנועים שסירבו להגדרת "בלי חשיבה": לא מנסים אותה מולם שוב
+const noFast = new Set();
+export async function generate(key, model, { system = '', messages, maxTokens = 4096, temperature = 0.7, fast = false }, vertex = false) {
   const contents = messages.map((m) => ({ role: m.role === 'model' ? 'model' : 'user', parts: [{ text: String(m.text) }] }));
   const body = { contents, generationConfig: { temperature, maxOutputTokens: maxTokens } };
+  // משימה מהירה (תרגום): מבקשים מהמנוע לענות מיד בלי שלב החשיבה, שמאריך כל בקשה בשניות רבות.
+  // מנוע שלא מכיר את ההגדרה מחזיר שגיאה, ואז שולחים שוב בלעדיה וזוכרים לא לנסות שוב
+  const useFast = fast && !model.startsWith('gemma') && !noFast.has(model);
+  if (useFast) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
   // Gemma לא מקבל הנחיית מערכת נפרדת, ולכן ההנחיה נכנסת לתחילת ההודעה הראשונה
   if (system && model.startsWith('gemma')) contents[0].parts[0].text = `${system}\n\n${contents[0].parts[0].text}`;
   else if (system) body.systemInstruction = { parts: [{ text: system }] };
-  const d = await call(key, `${vertex ? 'publishers/google/' : ''}models/${encodeURIComponent(model)}:generateContent`, body, vertex);
+  const path = `${vertex ? 'publishers/google/' : ''}models/${encodeURIComponent(model)}:generateContent`;
+  let d;
+  try { d = await call(key, path, body, vertex); } catch (e) {
+    if (!useFast || e.http !== 400) throw e;
+    noFast.add(model);
+    delete body.generationConfig.thinkingConfig;
+    d = await call(key, path, body, vertex);
+  }
   if (d.promptFeedback?.blockReason) throw new AiError('Google חסם את הבקשה (' + d.promptFeedback.blockReason + '). נסה ניסוח אחר.', 422);
   const text = (d.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
   if (!text) throw Object.assign(new AiError('המנוע לא החזיר תשובה' + (d.candidates?.[0]?.finishReason ? ` (${d.candidates[0].finishReason})` : '') + '. נסה שוב או בחר מנוע אחר.', 502), { empty: true });
@@ -159,6 +172,21 @@ export async function ask(rawKey, chosen, request) {
     }
   }
   throw last;
+}
+
+/**
+ * המנוע המהיר ביותר שזמין במפתח, לתרגום: מנוע ממשפחת flash (לא lite, שמתרגם פחות טוב). אם אין רשימה או אין כזה, המנוע שנבחר בהגדרות.
+ */
+export async function fastModel(rawKey, chosen) {
+  const key = cleanKey(rawKey);
+  if (!key) return chosen || '';
+  if (/flash/i.test(chosen || '')) return chosen;
+  try {
+    const models = await modelsFor(key, chosen);
+    if (models.vertex || models.listError) return chosen || '';
+    const pick = models.find((m) => /flash/i.test(m.id) && !/lite|image|tts|audio|live/i.test(m.id));
+    return pick ? pick.id : (chosen || '');
+  } catch { return chosen || ''; }
 }
 
 /** בדיקת מפתח: רשימת המנועים, המנוע שייבחר, ובקשת ניסיון קצרה. */

@@ -23,7 +23,7 @@ import { pauseInfo, cleanRanges } from './pause.js';
 import { listBackups, createBackup, backupPath } from './backup.js';
 import { scanArchive, fetchNewsletter, safeUrl } from './legacy.js';
 import { updateStatus, pullUpdate } from './update.js';
-import { ask, testKey, cleanHtml, cleanKey, parseJson, AiError } from './ai.js';
+import { ask, testKey, cleanHtml, cleanKey, parseJson, AiError, fastModel } from './ai.js';
 
 /** הכתובות הקבועות לשליחת בדיקה, כפי שהמנהל הגדיר: עד עשר כתובות תקינות, בלי כפילויות. */
 export function testRecipients(db) {
@@ -1127,36 +1127,54 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
       + 'Some items are HTML: keep every tag and every attribute exactly as they are and translate only the visible text. Keep placeholders such as {{name}} or {{unsubscribe_url}} unchanged. '
       + 'Keep URLs, email addresses, phone numbers and numbers unchanged. Keep names of people and book titles as names (transliterate naturally, do not translate their meaning unless that is the common usage). '
       + 'Common Torah and Jewish terms may stay in their usual form for readers of the target language. Do not add notes, explanations or quotation marks around the result.';
-    const run = async (items) => {
-      const r = await ask(key, model, { system, messages: [{ role: 'user', text: JSON.stringify(items) }], maxTokens: 8192, temperature: 0.2 });
-      const out = parseJson(r.text);
-      if (!Array.isArray(out) || out.length !== items.length || out.some((x) => typeof x !== 'string')) throw new AiError('המנוע החזיר תשובה במבנה לא צפוי. נסה שוב.');
-      return out;
+    // תרגום צריך להיות מהיר: מנוע מהיר, בלי שלב החשיבה, וכמה קבוצות קטעים במקביל
+    const quick = await fastModel(key, model);
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const run = async (items, tries = 2) => {
+      try {
+        const r = await ask(key, quick, { system, messages: [{ role: 'user', text: JSON.stringify(items) }], maxTokens: 8192, temperature: 0.2, fast: true });
+        const out = parseJson(r.text);
+        if (!Array.isArray(out) || out.length !== items.length || out.some((x) => typeof x !== 'string')) throw new AiError('המנוע החזיר תשובה במבנה לא צפוי. נסה שוב.');
+        return out;
+      } catch (e) {
+        // עומס רגעי אצל Google (יותר מדי בקשות בבת אחת): ממתינים רגע ומנסים שוב
+        if (e.http === 429 && tries > 1) { await sleep(2500); return run(items, tries - 1); }
+        throw e;
+      }
     };
     // גליון שכבר יצא לדרך: התרגום נשאר מאושר, כדי שהדף שהנמענים מגיעים אליו לא ייעלם באמצע
     const keep = row && row.status === 'approved' && ['sending', 'paused', 'sent'].includes(c.status) ? 'approved' : 'draft';
-    const started = Date.now(); let done = 0;
-    try {
-      if (!subject && c.subject.trim()) [subject] = await run([c.subject]);
-      // עד 40 שניות לקריאה, כדי להישאר מתחת לזמן ההמתנה של השרת שלפנינו
-      while (todo.length && Date.now() - started < 40000) {
-        const batch = []; let size = 0;
-        while (todo.length && batch.length < 20 && (size + todo[0].src.length <= 7000 || !batch.length)) { size += todo[0].src.length; batch.push(todo.shift()); }
-        let out;
-        try { out = await run(batch.map((sg) => sg.src)); } catch (e) {
-          // קבוצה שנכשלה במבנה: מנסים קטע קטע, כדי שקטע בעייתי אחד לא יעצור את כל התרגום
-          if (batch.length === 1 || (e.http && e.http !== 502)) throw e;
-          out = [];
-          for (const sg of batch) out.push((await run([sg.src]))[0]);
-        }
-        batch.forEach((sg, i) => { map[sg.k] = out[i]; });
-        done += batch.length;
-        trSave(c, lang, map, subject, keep);
+    const started = Date.now(); let done = 0; let failure = null;
+    // קבוצות קטנות נענות מהר יותר, וארבע מהן רצות במקביל
+    const batches = [];
+    while (todo.length) {
+      const batch = []; let size = 0;
+      while (todo.length && batch.length < 10 && (size + todo[0].src.length <= 3500 || !batch.length)) { size += todo[0].src.length; batch.push(todo.shift()); }
+      batches.push(batch);
+    }
+    const worker = async () => {
+      // עד 40 שניות לקריאה, כדי להישאר מתחת לזמן ההמתנה של השרת שלפנינו. מה שלא הספיק ימשיך בקריאה הבאה של הדפדפן
+      while (batches.length && !failure && Date.now() - started < 40000) {
+        const batch = batches.shift();
+        try {
+          let out;
+          try { out = await run(batch.map((sg) => sg.src)); } catch (e) {
+            // קבוצה שנכשלה במבנה: מנסים קטע קטע, כדי שקטע בעייתי אחד לא יעצור את כל התרגום
+            if (batch.length === 1 || (e.http && e.http !== 502)) throw e;
+            out = [];
+            for (const sg of batch) out.push((await run([sg.src]))[0]);
+          }
+          batch.forEach((sg, i) => { map[sg.k] = out[i]; });
+          done += batch.length;
+        } catch (e) { failure = e; }
       }
-    } catch (e) {
+    };
+    const subjectJob = !subject && c.subject.trim() ? run([c.subject]).then((r) => { [subject] = r; }).catch((e) => { failure = failure || e; }) : null;
+    await Promise.all([subjectJob, ...Array.from({ length: Math.min(4, batches.length) }, worker)]);
+    if (failure) {
       if (done || subject) trSave(c, lang, map, subject, keep);
-      if (e instanceof AiError) throw new HttpError(502, `התרגום נעצר${done ? ` אחרי ${done} קטעים` : ''}: ${e.message}`);
-      throw e;
+      if (failure instanceof AiError) throw new HttpError(502, `התרגום נעצר${done ? ` אחרי ${done} קטעים` : ''}: ${failure.message}`);
+      throw failure;
     }
     trSave(c, lang, map, subject, keep);
     json(res, { done, ...trState(c, lang), segs: undefined });
