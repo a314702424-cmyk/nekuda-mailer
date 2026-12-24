@@ -1294,6 +1294,7 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
     sent: 'd.sent_at IS NOT NULL', opened: 'd.opened_at IS NOT NULL', not_opened: 'd.sent_at IS NOT NULL AND d.opened_at IS NULL',
     clicked: 'd.clicked_at IS NOT NULL', unsubscribed: 'd.unsubscribed_at IS NOT NULL', bounced: "d.status='bounced'",
     failed: "d.status='failed'", pending: "d.status='pending'",
+    opened_not_clicked: 'd.opened_at IS NOT NULL AND d.clicked_at IS NULL', opened_many: 'd.opens > 1',
   };
   const peopleSql = (kind) => `FROM deliveries d JOIN subscribers s ON s.id=d.subscriber_id WHERE d.campaign_id=? AND ${PEOPLE[kind]}`;
   api('GET', '/campaigns/:id/people', ({ res, params, query }) => {
@@ -1304,6 +1305,34 @@ export function registerApi(router, { db, worker, version, restart = null, dns =
     const rows = db.all(`SELECT s.id, s.email, s.name, d.status, d.sent_at, d.opened_at, d.opens, d.clicked_at, d.clicks, d.error ${peopleSql(kind)}
       ORDER BY COALESCE(d.clicked_at, d.opened_at, d.sent_at, 0) DESC LIMIT 50 OFFSET ?`, c.id, (page - 1) * 50);
     json(res, { kind, total, page, size: 50, rows });
+  });
+  // פעולה מרוכזת על קבוצת תגובה שלמה: כל מי שפתח, לחץ, לא פתח וכו' נכנס לרשימת תפוצה (קיימת או חדשה) או יוצא ממנה
+  api('POST', '/campaigns/:id/people/list', ({ res, params, body }) => {
+    const c = getCampaign(params.id);
+    need(PEOPLE[body.kind], 'קבוצה לא מוכרת');
+    const where = peopleSql(body.kind);
+    const count = Number(db.get(`SELECT COUNT(*) n ${where}`, c.id).n);
+    if (body.dryRun) return json(res, { count });
+    need(count, 'אין נמענים בקבוצה הזו');
+    const out = db.tx(() => {
+      let listId = Number(body.listId) || 0; let name = '';
+      if (body.action === 'new') {
+        name = str(body.name, 120).trim();
+        need(name, 'חסר שם לרשימה החדשה');
+        need(!db.get('SELECT 1 x FROM lists WHERE name=?', name), 'כבר יש רשימה בשם הזה. אפשר לבחור אותה מהרשימות הקיימות');
+        listId = Number(db.run('INSERT INTO lists(name, description, color, created_at) VALUES(?,?,?,?)', name, `נוצרה מתוך הגליון "${c.subject}"`, '#4f6bed', now()).lastInsertRowid);
+      } else {
+        const l = db.get('SELECT id, name FROM lists WHERE id=?', listId);
+        need(l, 'הרשימה לא נמצאה', 404);
+        name = l.name;
+      }
+      const before = Number(db.get('SELECT COUNT(*) n FROM subscriptions WHERE list_id=?', listId).n);
+      if (body.action === 'remove') db.run(`DELETE FROM subscriptions WHERE list_id=? AND subscriber_id IN (SELECT d.subscriber_id ${where})`, listId, c.id);
+      else db.run(`INSERT OR IGNORE INTO subscriptions(subscriber_id, list_id, created_at) SELECT d.subscriber_id, ?, ? ${where}`, listId, now(), c.id);
+      const after = Number(db.get('SELECT COUNT(*) n FROM subscriptions WHERE list_id=?', listId).n);
+      return { listId, name, count, changed: Math.abs(after - before), inList: after };
+    });
+    json(res, out);
   });
   // תוצאות הסקר בלבד: זמין לכל מי שמורשה לצפות בנתוני שליחה, גם בלי הרשאת ייצוא
   api('GET', '/campaigns/:id/polls.xlsx', ({ res, params }) => {
