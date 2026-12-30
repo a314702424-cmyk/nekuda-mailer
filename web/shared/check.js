@@ -42,6 +42,9 @@ export function checkEmail({ subject = '', preheader = '', html = '', hasLists =
   const anchors = [...body.matchAll(/<a\s[^>]*?href\s*=\s*"([^"]*)"/gi)].map((m) => m[1].trim());
   const empty = anchors.filter((h) => !h || h === '#' || /^https?:\/\/$/i.test(h)).length;
   if (empty) add('error', `${empty} קישורים ריקים או לא גמורים (כתובת חסרה).`);
+  // כפתור "קפיצה לבלוק" שהיעד שלו כבר לא קיים בגליון
+  const lost = [...new Set(anchors.filter((h) => /^#[\w-]+$/.test(h) && !new RegExp(`<a name="${h.slice(1)}"`).test(body)))];
+  if (lost.length) add('error', `כפתור קפיצה מפנה לבלוק שלא קיים בגליון (${lost.map((h) => h.slice(1)).join(', ')}). צריך לתת לבלוק היעד את "שם לקפיצה" הזה, או לבחור יעד אחר.`);
   const plain = anchors.filter((h) => /^http:\/\//i.test(h)).length;
   if (plain) add('warn', `${plain} קישורים בלי הצפנה (http). עדיף https.`);
 

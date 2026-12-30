@@ -24,15 +24,17 @@ function eachText(b, fn) {
   const str = (obj, key, kind, where) => { if (obj && typeof obj[key] === 'string' && hasWords(obj[key])) fn(kind, obj[key], (v) => { obj[key] = v; }, where); };
   switch (b.type) {
     case 'heading': str(b, 'text', 'text', 'כותרת'); break;
-    case 'text': str(b, 'html', 'html', 'טקסט'); break;
+    case 'text': if (b.box) str(b, 'boxTitle', 'text', 'כותרת תיבה'); str(b, 'html', 'html', 'טקסט'); break;
     case 'button': str(b, 'text', 'text', 'כפתור'); break;
     case 'image': str(b, 'alt', 'text', 'תיאור תמונה'); break;
     case 'columns': (b.cols || []).forEach((c, i) => { str(c, 'html', 'html', `טור ${i + 1}`); str(c, 'alt', 'text', 'תיאור תמונה'); }); break;
     case 'social': case 'menu': (b.links || []).forEach((l) => str(l, 'label', 'text', b.type === 'menu' ? 'תפריט' : 'קישור')); break;
     case 'video': str(b, 'caption', 'text', 'כיתוב סרטון'); break;
     case 'poll':
+      str(b, 'title', 'text', 'כותרת סקר'); str(b, 'intro', 'text', 'הסבר לסקר');
       str(b, 'question', 'text', 'שאלת סקר');
       (b.options || []).forEach((o, i) => { if (typeof o === 'string' && hasWords(o)) fn('text', o, (v) => { b.options[i] = v; }, 'תשובת סקר'); });
+      str(b, 'note', 'text', 'הערת סקר');
       break;
     case 'html': str(b, 'html', 'html', 'קוד HTML'); break;
     case 'footer': str(b, 'html', 'html', 'תחתית'); break;

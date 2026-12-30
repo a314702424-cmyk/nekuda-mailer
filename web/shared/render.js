@@ -161,10 +161,30 @@ function renderBlock(b, s) {
     case 'heading': {
       const level = num(b.level, 2, 1, 3);
       const size = num(b.size, [0, 30, 24, 20][level], 12, 60);
-      return `<tr><td class="pad${level === 1 ? ' h1' : ''}" align="${alignOf(b.align)}" style="${pad}font-family:${s.headingFont || s.font};font-size:${size}px;line-height:1.3;font-weight:bold;text-align:${alignOf(b.align)};color:${color(b.color, s.color)};">${esc(b.text)}</td></tr>`;
+      const line = num(b.lineWidth, 0, 0, 10) ? `border-bottom:${num(b.lineWidth, 0, 0, 10)}px solid ${color(b.lineColor, s.link)};` : '';
+      const hStyle = `font-family:${s.headingFont || s.font};font-size:${size}px;line-height:1.3;font-weight:bold;text-align:${alignOf(b.align)};color:${color(b.color, s.color)};`;
+      // "פס כותרת בתוך השוליים": הרקע והקו התחתון לא נמתחים עד קצה הגליון, אלא נשארים בתוך שולי הטקסט
+      if (b.inset) {
+        const bg = color(b.blockBg, '');
+        return `<tr><td class="pad" align="center" style="${pad}"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td class="${level === 1 ? 'h1' : ''}" align="${alignOf(b.align)}"${bg ? ` bgcolor="${bg}"` : ''} style="${bg ? `background:${bg};` : ''}${line}padding:9px 12px;${hStyle}">${esc(b.text)}</td></tr></table></td></tr>`;
+      }
+      return `<tr><td class="pad${level === 1 ? ' h1' : ''}" align="${alignOf(b.align)}" style="${pad}${line}${hStyle}">${esc(b.text)}</td></tr>`;
     }
-    case 'text':
-      return `<tr><td class="pad txt" align="${alignOf(b.align)}" style="${pad}${base}font-size:${s.fontSize}px;line-height:1.6;text-align:${alignOf(b.align)};">${inlineRich(b.html, s)}</td></tr>`;
+    case 'text': {
+      const tAlign = b.align === 'justifyc' ? 'justify' : alignOf(b.align);
+      const tCss = `text-align:${tAlign};${b.align === 'justifyc' ? 'text-align-last:center;' : ''}`;
+      const tStyle = `${base}font-size:${s.fontSize}px;line-height:1.6;${tCss}`;
+      if (!b.box) return `<tr><td class="pad txt" align="${tAlign}" style="${pad}${tStyle}">${inlineRich(b.html, s)}</td></tr>`;
+      // תיבה: הטקסט בתוך מסגרת או רקע משלו, בתוך שולי הגליון, עם אפשרות לפס כותרת מעליה
+      const bw = num(b.boxLine, 1, 0, 8); const br = num(b.boxRadius, 0, 0, 40);
+      const bc = color(b.boxLineColor, s.link); const bbg = color(b.boxBg, ''); const fg = color(b.boxColor, '');
+      const title = String(b.boxTitle || '').trim();
+      const tbg = color(b.boxTitleBg, s.link); const tfg = color(b.boxTitleColor, '#ffffff');
+      const border = bw ? `border:${bw}px solid ${bc};` : '';
+      const head = title ? `<tr><td align="center" bgcolor="${tbg}" style="background:${tbg};padding:10px 16px;font-family:${s.headingFont || s.font};font-size:20px;line-height:1.3;font-weight:bold;color:${tfg};text-align:center;${br ? `border-radius:${br}px ${br}px 0 0;` : ''}">${esc(title)}</td></tr>` : '';
+      const radius = br ? `border-radius:${title ? `0 0 ${br}px ${br}px` : `${br}px`};` : '';
+      return `<tr><td class="pad" style="${pad}"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" dir="${s.dir}" style="border-collapse:separate;">${head}<tr><td class="txt" align="${tAlign}"${bbg ? ` bgcolor="${bbg}"` : ''} style="${bbg ? `background:${bbg};` : ''}${border}${radius}padding:18px 20px 4px 20px;${tStyle}${fg ? `color:${fg};` : ''}">${inlineRich(b.html, s)}</td></tr></table></td></tr>`;
+    }
     case 'image': {
       if (!b.src) return '';
       const pct = num(b.widthPct, 100, 10, 100);
@@ -183,7 +203,8 @@ function renderBlock(b, s) {
       const al = alignOf(b.align, 'center');
       const [padY, padX, fs] = { s: [8, 18, 14], l: [16, 36, 19] }[b.size] || [12, 26, 16];
       const full = b.full ? ' width="100%"' : '';
-      return `<tr><td class="pad" align="${al}" style="${pad}"><table role="presentation" cellpadding="0" cellspacing="0" border="0" align="${al}"${full}${b.full ? ' style="width:100%;"' : ''}><tr><td bgcolor="${bg}" align="center" style="background:${bg};border-radius:${r}px;text-align:center;"><a href="${esc(b.href)}" target="_blank" style="display:block;padding:${padY}px ${padX}px;font-family:${s.font};font-size:${fs}px;font-weight:bold;color:${fg};text-decoration:none;border-radius:${r}px;">${esc(b.text)}</a></td></tr></table></td></tr>`;
+      const jump = /^#[\w-]+$/.test(b.href || ''); // קפיצה לבלוק אחר באותו גליון: נפתחת באותו חלון
+      return `<tr><td class="pad" align="${al}" style="${pad}"><table role="presentation" cellpadding="0" cellspacing="0" border="0" align="${al}"${full}${b.full || b.outline ? ` style="${b.full ? 'width:100%;' : ''}${b.outline ? 'border-collapse:separate;' : ''}"` : ''}><tr><td${b.outline ? '' : ` bgcolor="${bg}"`} align="center" style="${b.outline ? `border:2px solid ${bg};` : `background:${bg};`}border-radius:${r}px;text-align:center;"><a href="${esc(b.href)}"${jump ? '' : ' target="_blank"'} style="display:block;padding:${padY}px ${padX}px;font-family:${s.font};font-size:${fs}px;line-height:1.5;font-weight:bold;color:${b.outline ? bg : fg};text-decoration:none;border-radius:${r}px;">${esc(b.text)}</a></td></tr></table></td></tr>`;
     }
     case 'columns': {
       // חלוקת הרוחב בין הטורים: אחוז הרוחב של הטור הימני (הראשון)
@@ -239,7 +260,12 @@ function renderBlock(b, s) {
       const opts = (b.options || []).map((o) => String(o || '').trim()).filter(Boolean).slice(0, 6);
       if (!pid || !opts.length) return '';
       const btns = opts.map((o, i) => `<a href="{{BASE}}/poll/{{TOKEN}}/${pid}/${i}" target="_blank" style="display:inline-block;margin:0 4px 8px 4px;padding:9px 18px;border:2px solid ${s.btnBg};border-radius:${s.btnRadius}px;font-family:${s.font};font-size:15px;font-weight:bold;color:${s.btnBg};text-decoration:none;">${esc(o)}</a>`).join('');
-      return `<tr><td class="pad" align="center" style="${pad}${base}text-align:center;"><div style="font-size:${s.fontSize + 1}px;font-weight:bold;line-height:1.5;margin:0 0 12px 0;">${esc(b.question)}</div>${btns}</td></tr>`;
+      const pTitle = String(b.title || '').trim() ? `<div style="font-family:${s.headingFont || s.font};font-size:${s.fontSize + 2}px;font-weight:bold;line-height:1.4;margin:0 0 6px 0;">${esc(b.title)}</div>` : '';
+      const pIntro = String(b.intro || '').trim() ? `<div style="font-size:${Math.max(13, s.fontSize - 1)}px;line-height:1.6;margin:0 0 12px 0;">${esc(b.intro).replace(/\n/g, '<br>')}</div>` : '';
+      const pNote = String(b.note || '').trim() ? `<div style="font-size:14px;line-height:1.5;color:${s.btnBg};margin:6px 0 4px 0;">${esc(b.note)}</div>` : '';
+      const inner = `${pTitle}${pIntro}<div style="font-size:${s.fontSize + 1}px;font-weight:bold;line-height:1.5;margin:0 0 12px 0;">${esc(b.question)}</div>${btns}${pNote}`;
+      if (b.frame) return `<tr><td class="pad" style="${pad}"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" dir="${s.dir}" style="border-collapse:separate;"><tr><td align="center" style="border:2px solid ${s.btnBg};border-radius:10px;padding:18px 14px 10px;${base}text-align:center;">${inner}</td></tr></table></td></tr>`;
+      return `<tr><td class="pad" align="center" style="${pad}${base}text-align:center;">${inner}</td></tr>`;
     }
     case 'html':
       return `<tr><td class="pad txt" style="${pad}${base}font-size:${s.fontSize}px;line-height:1.6;">${b.html || ''}</td></tr>`;
@@ -259,17 +285,24 @@ function renderBlock(b, s) {
   }
 }
 
+/** שם עוגן תקין: אותיות באנגלית, ספרות ומקף. מחזיר '' אם אין. */
+export const anchorName = (v) => { const t = String(v || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30); return /^[a-z]/.test(t) ? t : ''; };
+
 function renderOne(b, s, synced, depth = 0, mark = '') {
   if (!b) return '';
   if (b.type === 'synced') return depth > 2 ? '' : renderOne(synced && synced[b.ref], s, synced, depth + 1, mark);
   let row = renderBlock(b, s);
   if (!row) return '';
   const blockBg = color(b.blockBg, '');
-  if (blockBg && b.type !== 'html') {
+  if (blockBg && b.type !== 'html' && !(b.type === 'heading' && b.inset)) {
     row = row.replace(/^<tr><td([^>]*?)style="/, `<tr><td$1bgcolor="${blockBg}" style="background:${blockBg};`);
   }
+  // עוגן: שם לבלוק, כדי שכפתור או קישור "קפיצה לבלוק" יוכלו להגיע אליו
+  const anchor = anchorName(b.anchor);
+  if (anchor) row = row.replace(/^<tr><td([^>]*)>/, `<tr><td$1><a name="${anchor}" id="${anchor}" style="display:block;height:0;line-height:0;font-size:0;"></a>`);
   // מרווח מעל ומתחת לבלוק: שורת טבלה ריקה בגובה קבוע, שמוצגת באותה צורה בכל תוכנות הדואר
-  const gap = (px) => (px ? `<tr><td${blockBg ? ` bgcolor="${blockBg}"` : ''} style="height:${px}px;font-size:0;line-height:${px}px;${blockBg ? `background:${blockBg};` : ''}">&nbsp;</td></tr>` : '');
+  const gapBg = b.type === 'heading' && b.inset ? '' : blockBg;
+  const gap = (px) => (px ? `<tr><td${gapBg ? ` bgcolor="${gapBg}"` : ''} style="height:${px}px;font-size:0;line-height:${px}px;${gapBg ? `background:${gapBg};` : ''}">&nbsp;</td></tr>` : '');
   const attr = (b.hideMobile ? ' class="hm"' : b.hideDesktop ? ' class="hd" style="display:none;mso-hide:all;"' : '') + mark;
   row = [gap(num(b.spaceTop, 0, 0, 200)), row, gap(num(b.spaceBottom, 0, 0, 200))].filter(Boolean).map((r) => (attr ? r.replace(/^<tr/, '<tr' + attr) : r)).join('\n');
   // תנאי תצוגה: הבלוק נשלח רק לחברי רשימה מסוימת, או רק למי שאינו חבר בה. השרת מסנן לפי הנמען
