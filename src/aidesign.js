@@ -9,7 +9,7 @@ const int = (min, max) => (v) => { const n = Math.round(Number(v)); return Numbe
 const oneOf = (...list) => (v) => (list.includes(v) ? v : undefined);
 const bool = (v) => (typeof v === 'boolean' ? v : undefined);
 const ALIGN3 = oneOf('right', 'center', 'left');
-const ALIGN4 = oneOf('right', 'center', 'left', 'justify');
+const ALIGN4 = oneOf('right', 'center', 'left', 'justify', 'justifyc');
 const FONT_VALUES = FONTS.map((f) => f[0]);
 
 /** מה מותר לשנות בהגדרות הכלליות, ואיך בודקים כל ערך. */
@@ -21,10 +21,10 @@ const SETTINGS = {
 const COMMON = { spaceTop: int(0, 80), spaceBottom: int(0, 80), blockBg: hexOrNone };
 /** מה מותר לשנות בכל סוג בלוק. */
 const BLOCK = {
-  heading: { align: ALIGN3, color: hexOrNone, level: int(1, 3), size: int(14, 48) },
+  heading: { align: ALIGN3, color: hexOrNone, level: int(1, 3), size: int(14, 48), lineWidth: int(0, 10), lineColor: hex, inset: bool },
   text: { align: ALIGN4 },
   image: { align: ALIGN3, widthPct: int(20, 100), fullBleed: bool },
-  button: { align: ALIGN3, bg: hex, color: hex, radius: int(0, 30), size: oneOf('', 's', 'l'), full: bool },
+  button: { align: ALIGN3, bg: hex, color: hex, radius: int(0, 30), size: oneOf('', 's', 'l'), full: bool, outline: bool },
   columns: { ratio: oneOf(30, 35, 40, 50, 60, 65, 70), valign: oneOf('top', 'middle', 'bottom') },
   divider: { color: hex, thick: int(1, 8) },
   spacer: { height: int(4, 80) },
