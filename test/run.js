@@ -1964,6 +1964,54 @@ try {
   }
   step('תרגום מהיר: במקביל, מנוע מהיר ובלי שלב החשיבה; רקע בלוק לכל הסוגים');
 
+  {
+    const { anchorName } = await import('../web/shared/render.js');
+    const { segments } = await import('../web/shared/translate.js');
+    const d = defaultDesign();
+    d.blocks = [
+      { type: 'heading', text: 'מהות הספר', align: 'center', inset: true, blockBg: '#d4ddf2', lineWidth: 3, lineColor: '#5b55aa' },
+      { type: 'heading', text: 'רגילה', lineWidth: 2, lineColor: '#112233' },
+      { type: 'text', html: '<p>פתיח</p>', align: 'justifyc' },
+      { type: 'text', html: '<p>דברים</p>', box: true, boxTitle: 'דבר המכון', boxBg: '#eef2fc', boxLineColor: '#d4ddf2', boxTitleBg: '#5b55aa', boxRadius: 10 },
+      { type: 'button', text: 'לסקר', href: '#seker', action: 'jump', outline: true, bg: '#5b55aa' },
+      { type: 'poll', pid: 'abcd1', anchor: 'Seker!', question: 'מה חשוב?', options: ['א', 'ב'], title: 'זה אלי ואנוהו', intro: 'הסבר', note: 'הזוכה יפורסם', frame: true },
+    ];
+    const out = renderDesign(d, {});
+    assert.ok(out.includes('bgcolor="#d4ddf2" style="background:#d4ddf2;border-bottom:3px solid #5b55aa;padding:9px 12px;'), 'פס כותרת בתוך השוליים עם קו תחתון');
+    assert.ok(/<td class="pad[^"]*" align="right" style="padding:14px 24px;border-bottom:2px solid #112233;/.test(out), 'קו תחתון לכותרת רגילה');
+    assert.ok(out.includes('text-align:justify;text-align-last:center;'), 'מיושר עם שורה אחרונה במרכז');
+    assert.ok(out.includes('border-radius:10px 10px 0 0;">דבר המכון</td>') && out.includes('bgcolor="#eef2fc" style="background:#eef2fc;border:1px solid #d4ddf2;border-radius:0 0 10px 10px;'), 'תיבה עם כותרת');
+    assert.ok(out.includes('style="border:2px solid #5b55aa;border-radius:') && /<a href="#seker" style="[^"]*color:#5b55aa;/.test(out) && !/<a href="#seker" target/.test(out), 'כפתור מסגרת שקופץ לעוגן באותו חלון');
+    assert.ok(out.includes('<a name="seker" id="seker"'), 'עוגן על הבלוק, בשם מנוקה');
+    assert.equal(out.split('#d4ddf2').length - 1, 3, 'רקע פס הכותרת נשאר בתוך השוליים ולא נמתח לכל הרוחב');
+    assert.ok(out.split('border-collapse:separate;').length - 1 >= 3, 'פינות מעוגלות למסגרות');
+    assert.ok(out.includes('border:2px solid') && out.includes('>זה אלי ואנוהו</div>') && out.includes('>הסבר</div>') && out.includes('>הזוכה יפורסם</div>'), 'סקר עם כותרת, הסבר, הערה ומסגרת');
+    assert.equal(anchorName('  Seker 2-א '), 'seker2-'); assert.equal(anchorName('7up'), ''); assert.equal(anchorName(''), '');
+    // בלוקים בלי ההגדרות החדשות נשארים בדיוק כמו קודם
+    const plain = defaultDesign(); plain.blocks = [{ type: 'text', html: '<p>ט</p>', align: 'right' }, { type: 'poll', pid: 'abcd1', question: 'ש', options: ['א'] }];
+    const po = renderDesign(plain, {});
+    assert.ok(po.includes('<tr><td class="pad txt" align="right" style="padding:14px 24px;') && !po.includes('<a name=') && !po.includes('text-align-last'));
+    // בדיקת הגליון: קפיצה לעוגן קיים תקינה, לעוגן שנמחק היא שגיאה
+    const { checkEmail } = await import('../web/shared/check.js');
+    const good = checkEmail({ subject: 'נושא', html: out + '{{unsubscribe_url}}' }).issues;
+    assert.ok(!good.some((x) => /קפיצה|ריקים/.test(x.text)), 'קפיצה תקינה לא מסומנת');
+    d.blocks[5].anchor = 'other';
+    const bad = checkEmail({ subject: 'נושא', html: renderDesign(d, {}) }).issues;
+    assert.ok(bad.some((x) => x.level === 'error' && /קפיצה/.test(x.text) && x.text.includes('seker')), 'קפיצה ליעד שלא קיים');
+    // תרגום: גם הטקסטים החדשים מתורגמים
+    d.blocks[5].anchor = 'seker';
+    const where = segments(d, {}).map((x) => x.src);
+    for (const t of ['דבר המכון', 'זה אלי ואנוהו', 'הסבר', 'הזוכה יפורסם']) assert.ok(where.includes(t), `קטע לתרגום: ${t}`);
+    // הקישור לעוגן לא הופך לקישור מעקב בשליחה
+    const cj = await ok('POST', '/api/campaigns', { name: 'קפיצה', subject: 'קפיצה', template: 'blank' });
+    await ok('PUT', `/api/campaigns/${cj.id}`, { design: d, mode: 'blocks' });
+    const pv = await ok('GET', `/api/campaigns/${cj.id}/preview`);
+    assert.ok(String(pv.html || pv).includes('href="#seker"'));
+    const bj = await (await fetch(`${base}/builder.js`)).text();
+    assert.ok(bj.includes('קפיצה לבלוק אחר בגליון') && bj.includes('שם לקפיצה') && bj.includes('כפתור מסגרת בלבד') && bj.includes('קו צד'));
+  }
+  step('עיצוב עשיר: פס כותרת, תיבת טקסט, כפתור מסגרת, קפיצה לבלוק, סקר מורחב');
+
   console.log(`\nכל ${passed} קבוצות הבדיקה עברו.`);
 } finally {
   smtp.close();
