@@ -1,4 +1,4 @@
-import { renderDesign, BLOCK_DEFAULTS, FONTS, youtubeThumb } from './shared/render.js';
+import { renderDesign, BLOCK_DEFAULTS, FONTS, youtubeThumb, anchorName } from './shared/render.js';
 
 const LABELS = {
   heading: 'כותרת', text: 'טקסט', image: 'תמונה', button: 'כפתור', columns: 'שני טורים', divider: 'קו מפריד', spacer: 'רווח',
@@ -319,6 +319,7 @@ export async function mountBuilder(container, design, opts) {
       pick2('רווח אחרי', 'רווח ריק מתחת לפסקה', GAPS, (v) => eachBlock((el) => { el.style.marginBottom = v + 'px'; if (!el.style.marginTop) el.style.marginTop = '0'; })),
       (() => { const p = h('input', { type: 'color', value: '#eef3ff', oninput: (e) => eachBlock((el) => { el.style.backgroundColor = e.target.value; el.style.padding = '6px 10px'; }) }); return colorCode(p, h('label', { class: 'swatch', title: 'צבע רקע לפסקה (הצללה)' }, '▤', p)); })(),
       btn('☐ מסגרת', 'מסגרת סביב הפסקה (לחיצה נוספת מסירה)', () => eachBlock((el) => { const on = !!el.style.border; el.style.border = on ? '' : '1px solid #9aa3b2'; el.style.padding = on && !el.style.backgroundColor ? '' : '6px 10px'; })),
+      btn('▕ קו צד', 'קו צבעוני בצד הפסקה, להדגשה (לחיצה נוספת מסירה)', () => eachBlock((el) => { const side = design.settings.dir === 'ltr' ? 'Left' : 'Right'; const on = !!el.style['border' + side] && !el.style.borderTop; el.style.border = ''; el.style['border' + side] = on ? '' : `3px solid ${design.settings.link}`; el.style.padding = on ? '' : (side === 'Right' ? '0 14px 0 0' : '0 0 0 14px'); })),
       btn('בלי רקע', 'הסרת הרקע והמסגרת מהפסקה', () => eachBlock((el) => { el.style.backgroundColor = ''; el.style.border = ''; el.style.padding = ''; })),
       h('span', { class: 'sep' }),
       btn('שם הנמען', 'הוספת שם הנמען', () => run('insertText', '{{name}}')),
@@ -349,8 +350,11 @@ export async function mountBuilder(container, design, opts) {
    * מה קורה בלחיצה על הכפתור: קישור לאתר, פתיחת טיוטת מייל, חיוג או הודעת וואטסאפ.
    * הבחירה נשמרת בשדות נפרדים, ומהם נבנה הקישור עצמו (href), כך שהמייל שנשלח לא תלוי בעורך.
    */
+  /** הבלוקים שיש להם "שם לקפיצה": [שם, תיאור קצר] */
+  const anchorsOf = () => design.blocks.map((x) => [anchorName(x.anchor), LABELS[x.type] || x.type]).filter(([n]) => n);
+
   function buttonAction(b) {
-    if (!b.action) b.action = /\/pdf\/\{\{TOKEN\}\}$/.test(b.href || '') ? 'pdf' : /^mailto:/i.test(b.href || '') ? 'mail' : /^tel:/i.test(b.href || '') ? 'tel' : /^https:\/\/wa\.me\//i.test(b.href || '') ? 'wa' : 'link';
+    if (!b.action) b.action = /^#[\w-]+$/.test(b.href || '') ? 'jump' : /\/pdf\/\{\{TOKEN\}\}$/.test(b.href || '') ? 'pdf' : /^mailto:/i.test(b.href || '') ? 'mail' : /^tel:/i.test(b.href || '') ? 'tel' : /^https:\/\/wa\.me\//i.test(b.href || '') ? 'wa' : 'link';
     if (b.action === 'mail' && b.mailTo === undefined) {
       // כפתור ישן שהקישור שלו הוקלד ידנית כ-mailto: מפרקים אותו לשדות
       const m = /^mailto:([^?]*)\??(.*)$/i.exec(b.href || '') || [];
@@ -386,6 +390,15 @@ export async function mountBuilder(container, design, opts) {
         box.replaceChildren(h('div', { class: 'fields' }, field('מספר וואטסאפ', inp('phone', 'tel', { class: 'ltr', placeholder: '050-1234567' })),
           field('הודעה מוכנה (לא חובה)', inp('waText', 'text', { placeholder: 'למשל: שלום, ראיתי את הגליון' }))),
         h('p', { class: 'muted small-note' }, 'לחיצה פותחת שיחת וואטסאפ עם המספר, וההודעה כבר כתובה. מספר שמתחיל ב-0 מומר לקידומת ישראל (972).'));
+      } else if (b.action === 'jump') {
+        const names = anchorsOf();
+        const cur = (b.href || '').replace(/^#/, '');
+        box.replaceChildren(names.length
+          ? h('div', { class: 'fields' }, field('לאיזה בלוק לקפוץ', h('select', { onchange: (e) => { b.href = '#' + e.target.value; changed(); } },
+            names.map(([n, t]) => h('option', { value: n, selected: n === cur }, `${n} (${t})`)))))
+          : h('p', { class: 'note warn' }, 'עדיין אין בגליון בלוק עם שם לקפיצה. פותחים את הבלוק שאליו רוצים להגיע (למשל הסקר), ובשורה התחתונה שלו ממלאים "שם לקפיצה", למשל seker.'),
+        h('p', { class: 'muted small-note' }, 'לחיצה מגלגלת את הנמען אל הבלוק שנבחר באותו מייל. עובד ב-Gmail, ב-Outlook ובאפל מייל במחשב; בחלק מאפליקציות הדואר בטלפון הלחיצה לא עושה דבר, ולכן לא כדאי שזו תהיה הדרך היחידה להגיע לבלוק.'));
+        if (names.length && !names.some(([n]) => n === cur)) { b.href = '#' + names[0][0]; changed(); }
       } else if (b.action === 'pdf') {
         box.replaceChildren(h('p', { class: 'muted small-note' }, 'לחיצה על הכפתור מורידה לנמען את הגליון הזה כקובץ PDF. אין צורך בקישור: המערכת מפיקה את הקובץ לבד. בתצוגה המקדימה ובשליחת בדיקה הכפתור עדיין לא מוריד קובץ מהגליון הסופי.'));
       } else {
@@ -395,9 +408,10 @@ export async function mountBuilder(container, design, opts) {
     const kind = h('select', { onchange: () => {
       b.action = kind.value;
       if (b.action === 'pdf' && (!b.text || b.text === 'לחץ כאן')) b.text = 'הורד כ-PDF';
-      if (b.action === 'link') b.href = /^https?:\/\//i.test(b.href || '') && !/^https:\/\/wa\.me\//i.test(b.href) ? b.href : 'https://'; else build();
+      if (b.action === 'jump') { const n = anchorsOf(); b.href = n.length ? '#' + n[0][0] : '#'; }
+      else if (b.action === 'link') b.href = /^https?:\/\//i.test(b.href || '') && !/^https:\/\/wa\.me\//i.test(b.href) ? b.href : 'https://'; else build();
       draw(); changed();
-    } }, [['link', 'מעבר לקישור (אתר או דף)'], ['pdf', 'הורדת הגליון כ-PDF'], ['mail', 'שליחת מייל (פותח טיוטה מוכנה)'], ['tel', 'חיוג לטלפון'], ['wa', 'הודעת וואטסאפ']].map(([v, t]) => h('option', { value: v, selected: b.action === v }, t)));
+    } }, [['link', 'מעבר לקישור (אתר או דף)'], ['jump', 'קפיצה לבלוק אחר בגליון (למשל לסקר)'], ['pdf', 'הורדת הגליון כ-PDF'], ['mail', 'שליחת מייל (פותח טיוטה מוכנה)'], ['tel', 'חיוג לטלפון'], ['wa', 'הודעת וואטסאפ']].map(([v, t]) => h('option', { value: v, selected: b.action === v }, t)));
     draw();
     return h('div', {}, field('מה קורה בלחיצה על הכפתור', kind), box);
   }
@@ -407,8 +421,24 @@ export async function mountBuilder(container, design, opts) {
       case 'heading': return [field('טקסט הכותרת', input(b, 'text')), h('div', { class: 'fields' },
         field('רמה', select(b, 'level', [[1, 'ראשית'], [2, 'משנית'], [3, 'קטנה']])), field('יישור', select(b, 'align', ALIGNS.slice(0, 3))),
         field('צבע', input(b, 'color', 'color', { value: b.color || design.settings.color })),
-        field('גודל (0 = לפי הרמה)', input(b, 'size', 'number', { min: 0, max: 60, value: b.size || 0 })))];
-      case 'text': return [richText(b), h('div', { class: 'fields' }, field('יישור', select(b, 'align', ALIGNS)))];
+        field('גודל (0 = לפי הרמה)', input(b, 'size', 'number', { min: 0, max: 60, value: b.size || 0 }))),
+      h('div', { class: 'fields' },
+        field('קו מתחת לכותרת (עובי, 0 = בלי)', input(b, 'lineWidth', 'number', { min: 0, max: 10, value: b.lineWidth || 0 })),
+        field('צבע הקו', input(b, 'lineColor', 'color', { value: b.lineColor || design.settings.link }))),
+      check(b, 'inset', 'פס כותרת בתוך השוליים (הרקע והקו לא נמתחים עד קצה הגליון)')];
+      case 'text': return [richText(b), h('div', { class: 'fields' }, field('יישור', select(b, 'align', [...ALIGNS, ['justifyc', 'מיושר, שורה אחרונה במרכז']]))),
+        check(b, 'box', 'תיבה: הטקסט בתוך מסגרת או רקע משלו', drawBlocks),
+        b.box ? h('div', { class: 'colbox' },
+          h('div', { class: 'fields' },
+            field('כותרת התיבה (לא חובה)', input(b, 'boxTitle')),
+            field('רקע פס הכותרת', input(b, 'boxTitleBg', 'color', { value: b.boxTitleBg || design.settings.link })),
+            field('צבע טקסט הכותרת', input(b, 'boxTitleColor', 'color', { value: b.boxTitleColor || '#ffffff' }))),
+          h('div', { class: 'fields' },
+            field('רקע התיבה', (() => { const i = input(b, 'boxBg', 'color', { value: b.boxBg || '#ffffff' }); return h('span', { class: 'cc' }, i, h('button', { class: 'btn small ghost', type: 'button', title: 'תיבה בלי רקע', onclick: () => { delete b.boxBg; drawBlocks(); changed(); } }, 'ללא')); })()),
+            field('צבע הטקסט', input(b, 'boxColor', 'color', { value: b.boxColor || design.settings.color })),
+            field('עובי המסגרת (0 = בלי)', input(b, 'boxLine', 'number', { min: 0, max: 8, value: b.boxLine ?? 1 })),
+            field('צבע המסגרת', input(b, 'boxLineColor', 'color', { value: b.boxLineColor || design.settings.link })),
+            field('עיגול פינות', input(b, 'boxRadius', 'number', { min: 0, max: 40, value: b.boxRadius || 0 })))) : null].filter(Boolean);
       case 'image': return [field('תמונה', imageField(b)), h('div', { class: 'fields' },
         field('טקסט חלופי (alt)', input(b, 'alt')), field('קישור בלחיצה', input(b, 'href', 'url', { class: 'ltr' })),
         field('רוחב באחוזים', input(b, 'widthPct', 'number', { min: 10, max: 100 })), field('יישור', select(b, 'align', ALIGNS.slice(0, 3))),
@@ -416,7 +446,7 @@ export async function mountBuilder(container, design, opts) {
       case 'button': return [h('div', { class: 'fields' }, field('טקסט', input(b, 'text'))), buttonAction(b), h('div', { class: 'fields' },
         field('צבע רקע', input(b, 'bg', 'color', { value: b.bg || design.settings.btnBg })), field('צבע טקסט', input(b, 'color', 'color', { value: b.color || design.settings.btnColor })),
         field('עיגול פינות', input(b, 'radius', 'number', { min: 0, max: 40, value: b.radius ?? design.settings.btnRadius })), field('יישור', select(b, 'align', ALIGNS.slice(0, 3))),
-        field('גודל', select(b, 'size', [['', 'רגיל'], ['s', 'קטן'], ['l', 'גדול']]))), check(b, 'full', 'כפתור לכל רוחב הגליון')];
+        field('גודל', select(b, 'size', [['', 'רגיל'], ['s', 'קטן'], ['l', 'גדול']]))), check(b, 'full', 'כפתור לכל רוחב הגליון'), check(b, 'outline', 'כפתור מסגרת בלבד (בלי מילוי, הטקסט בצבע המסגרת)')];
       case 'columns': return [
         h('div', { class: 'fields' },
           field('חלוקת הרוחב (ימין / שמאל)', select(b, 'ratio', [[50, 'שווה: 50 / 50'], [30, '30 / 70'], [35, '35 / 65'], [40, '40 / 60'], [60, '60 / 40'], [65, '65 / 35'], [70, '70 / 30']])),
@@ -441,8 +471,12 @@ export async function mountBuilder(container, design, opts) {
         return [field('קישור לסרטון', input(b, 'url', 'url', { class: 'ltr' })), field('תמונה (לא חובה)', imageField(b, 'thumb')), field('כיתוב', input(b, 'caption')), hint,
           h('p', { class: 'muted small-note' }, 'תוכנות דואר לא מנגנות וידאו. הבלוק מציג תמונה שמובילה לסרטון.')];
       }
-      case 'poll': return [field('השאלה', input(b, 'question')),
+      case 'poll': return [h('div', { class: 'fields' }, field('כותרת מעל השאלה (לא חובה)', input(b, 'title'))),
+        field('הסבר קצר לפני השאלה (לא חובה)', h('textarea', { value: b.intro || '', style: 'min-height:54px', oninput: (e) => { b.intro = e.target.value; changed(); } })),
+        field('השאלה', input(b, 'question')),
         field('תשובות, שורה לכל תשובה (עד שש)', h('textarea', { value: (b.options || []).join('\n'), style: 'min-height:84px', oninput: (e) => { b.options = e.target.value.split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 6); changed(); } })),
+        field('שורה קטנה מתחת לתשובות (לא חובה)', input(b, 'note', 'text', { placeholder: 'למשל: הזוכה מבין העונים יפורסם בגליון הבא' })),
+        check(b, 'frame', 'מסגרת סביב הסקר'),
         h('p', { class: 'muted small-note' }, 'כל תשובה היא כפתור במייל. לחיצה רושמת את התשובה, והתוצאות מופיעות במסך הנתונים של הגליון.')];
       case 'html': return [h('textarea', { class: 'code', style: 'min-height:120px', value: b.html || '', oninput: (e) => { b.html = e.target.value; changed(); } })];
       case 'footer': return [richText(b), h('p', { class: 'muted small-note' }, 'התג {{unsubscribe_url}} הוא קישור ההסרה. אם יוסר, המערכת תוסיף קישור הסרה אוטומטית.')];
@@ -454,6 +488,8 @@ export async function mountBuilder(container, design, opts) {
     h('input', { type: 'number', min: 0, max: 200, step: 4, value: b[key] || 0, oninput: (e) => { const v = Math.max(0, Math.min(200, Number(e.target.value) || 0)); if (v) b[key] = v; else delete b[key]; changed(); } }));
   const visibility = (b) => h('div', { class: 'row vis' },
     spaceField(b, 'spaceTop', 'מרווח מעל'), spaceField(b, 'spaceBottom', 'מרווח מתחת'),
+    h('label', { class: 'gapf anchf', title: 'שם באנגלית (אותיות, ספרות ומקף), למשל seker. כפתור מסוג "קפיצה לבלוק" יוכל להביא את הנמען לכאן' }, 'שם לקפיצה',
+      h('input', { type: 'text', class: 'ltr', value: b.anchor || '', placeholder: 'seker', maxlength: 30, onchange: (e) => { const v = anchorName(e.target.value); if (v) b.anchor = v; else delete b.anchor; e.target.value = v; changed(); } })),
     check(b, 'hideMobile', 'להסתיר בנייד', () => { if (b.hideMobile) b.hideDesktop = false; drawBlocks(); }),
     check(b, 'hideDesktop', 'להסתיר במחשב', () => { if (b.hideDesktop) b.hideMobile = false; drawBlocks(); }),
     allLists.length ? h('select', { class: 'cond', title: 'תנאי תצוגה לפי נמען', onchange: (e) => {
